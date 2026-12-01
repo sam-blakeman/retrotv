@@ -1,6 +1,7 @@
 package io.github.samblakeman.retrotv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.InputType;
@@ -12,6 +13,14 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Settings & optional Xtream Codes IPTV login. Details stay in private app storage only. */
 public class SetupActivity extends Activity {
@@ -89,6 +98,13 @@ public class SetupActivity extends Activity {
         status.setPadding(0, dp(10), 0, 0);
         status.setGravity(Gravity.START);
         col.addView(status);
+
+        if (p.hasLogin()) {
+            Button catsBtn = new Button(this);
+            catsBtn.setText("Hide / Show IPTV categories…");
+            catsBtn.setOnClickListener(v -> pickCategoryKind());
+            col.addView(catsBtn);
+        }
 
         section(col, "Playback", dp(20));
         softAvc = new CheckBox(this);
@@ -171,6 +187,81 @@ public class SetupActivity extends Activity {
                 }
             });
         }).start();
+    }
+
+    private void pickCategoryKind() {
+        Prefs p = new Prefs(this);
+        String[] opts = {
+                "Live TV" + hiddenSuffix(p.hiddenLiveCats().size()),
+                "Films" + hiddenSuffix(p.hiddenVodCats().size()),
+                "Shows" + hiddenSuffix(p.hiddenSeriesCats().size()),
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Hide / Show IPTV categories")
+                .setItems(opts, (d, which) -> editCachedCategories(which))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private static String hiddenSuffix(int n) {
+        return n > 0 ? "  (" + n + " hidden)" : "";
+    }
+
+    private void editCachedCategories(int kind) {
+        Prefs p = new Prefs(this);
+        String prefix = kind == 0 ? "live" : kind == 1 ? "vod" : "series";
+        String label = kind == 0 ? "Live TV" : kind == 1 ? "Films" : "Shows";
+        String wantKey = p.server() + "|" + p.user();
+        File d = getFilesDir();
+        File kf = new File(d, prefix + "_key.txt");
+        File cf = new File(d, prefix + "_cats.json");
+        List<Xtream.Category> cats;
+        try {
+            if (!kf.exists() || !cf.exists()) {
+                Toast.makeText(this, "Open " + label + " first to load its category list", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String k = new String(Files.readAllBytes(kf.toPath()), StandardCharsets.UTF_8);
+            if (!wantKey.equals(k)) {
+                Toast.makeText(this, "Open " + label + " first to load its category list", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String json = new String(Files.readAllBytes(cf.toPath()), StandardCharsets.UTF_8);
+            cats = Xtream.parseCategories(json);
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't read " + label + " categories", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (cats.isEmpty()) {
+            Toast.makeText(this, "No " + label + " categories found", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Set<String> hidden = kind == 0 ? p.hiddenLiveCats()
+                : kind == 1 ? p.hiddenVodCats() : p.hiddenSeriesCats();
+        int n = cats.size();
+        String[] names = new String[n];
+        boolean[] shown = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            names[i] = cats.get(i).name;
+            shown[i] = !hidden.contains(cats.get(i).id);
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Show " + label + " categories")
+                .setMultiChoiceItems(names, shown, (dlg, which, checked) -> shown[which] = checked)
+                .setPositiveButton("Save", (dlg, w) -> {
+                    Set<String> next = new HashSet<>();
+                    for (int i = 0; i < n; i++) if (!shown[i]) next.add(cats.get(i).id);
+                    if (kind == 0) p.hiddenLiveCats(next);
+                    else if (kind == 1) p.hiddenVodCats(next);
+                    else p.hiddenSeriesCats(next);
+                })
+                .setNeutralButton("Show all", (dlg, w) -> {
+                    if (kind == 0) p.hiddenLiveCats(new HashSet<>());
+                    else if (kind == 1) p.hiddenVodCats(new HashSet<>());
+                    else p.hiddenSeriesCats(new HashSet<>());
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private int dp(int v) {

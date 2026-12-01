@@ -1,5 +1,6 @@
 package io.github.samblakeman.retrotv;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -7,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
@@ -17,6 +19,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -95,7 +98,7 @@ final class LibraryView extends LinearLayout {
     private String filmsError, showsError;
 
     // local videos cache
-    private List<Local.MediaFolder> mediaFolders;
+    private Local.MediaNode mediaRoot;
     private List<String[]> treeFolders;
     private boolean localFoldersLoading;
     private final Map<String, Local.TreeListing> treeCache = new HashMap<>();
@@ -115,13 +118,26 @@ final class LibraryView extends LinearLayout {
         LinearLayout bar = new LinearLayout(c);
         bar.setBackgroundColor(BAR);
         String[] names = {"TV", "FILMS", "SHOWS", "VIDEOS", "SEARCH"};
+        float[] weights = {0.72f, 1.0f, 1.05f, 1.18f, 1.15f};
         for (int i = 0; i < 5; i++) {
             final int t = TAB_IDS[i];          // -1 = back to TV
             tabs[i] = button(names[i], v -> { if (t < 0) host.libTv(); else selectTab(t); });
+            tabs[i].setPadding(dp(4), 0, dp(4), 0);
             tabs[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            bar.addView(tabs[i], new LayoutParams(0, dp(46), 1));
+            bar.addView(tabs[i], new LayoutParams(0, dp(46), weights[i]));
         }
         addView(bar, new LayoutParams(-1, -2));
+
+        if (Build.VERSION.SDK_INT >= 28) {
+            setOnApplyWindowInsetsListener((v, insets) -> {
+                DisplayCutout dc = insets.getDisplayCutout();
+                int top = dc != null ? dc.getSafeInsetTop() : 0;
+                int left = dc != null ? dc.getSafeInsetLeft() : 0;
+                int right = dc != null ? dc.getSafeInsetRight() : 0;
+                v.setPadding(left, top, right, 0);
+                return insets;
+            });
+        }
 
         crumb = text(CYAN, 14);
         crumb.setBackgroundColor(CRUMB_BG);
@@ -289,6 +305,8 @@ final class LibraryView extends LinearLayout {
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
+        float tabSp = w > 0 && w < dp(420) ? 13f : 15f;
+        for (TextView t : tabs) t.setTextSize(TypedValue.COMPLEX_UNIT_SP, tabSp);
         if (ow != 0 && (w != ow || h != oh)) ui.post(() -> { saveScroll(); render(); });
     }
 
@@ -347,13 +365,23 @@ final class LibraryView extends LinearLayout {
         return listScreen("FILMS", () -> {
             List<Row> r = new ArrayList<>();
             if (!libRows(r, false)) return r;
+            Set<String> hidden = host.libPrefs().hiddenVodCats();
+            List<Vod.Item> vis = visibleItems(films, hidden);
             List<Vod.Playable> rec = host.libResume().recent("film");
             if (!rec.isEmpty()) r.add(row("► Continue watching (" + rec.size() + ")", GREEN,
                     () -> push(resumeScreen("film"))));
-            r.add(row("✚ Recently added", CYAN, () -> push(items("Recently added", newest(films.items, 300)))));
-            r.add(row("☰ All films (" + films.items.size() + ")", CYAN, () -> push(items("All films", films.items))));
-            for (Vod.Cat c : films.cats) r.add(row(c.name + "  (" + c.items.size() + ")", WHITE,
-                    () -> push(items(c.name, c.items))));
+            r.add(row("✚ Recently added", CYAN, () -> push(items("Recently added", newest(vis, 300)))));
+            r.add(row("☰ All films (" + vis.size() + ")", CYAN, () -> push(items("All films", vis))));
+            int hiddenCount = 0;
+            for (Vod.Cat c : films.cats) {
+                if (hidden.contains(c.id)) { hiddenCount++; continue; }
+                Row cr = row(c.name + "  (" + c.items.size() + ")", WHITE, () -> push(items(c.name, c.items)));
+                cr.hold = () -> confirmHideCat(false, c);
+                r.add(cr);
+            }
+            r.add(row("⚙ Manage categories" + (hiddenCount > 0 ? "  (" + hiddenCount + " hidden)" : ""),
+                    YELLOW, () -> manageCatsDialog(false)));
+            r.add(row("(long-press a category to hide it)", GREY, null));
             return r;
         });
     }
@@ -362,15 +390,80 @@ final class LibraryView extends LinearLayout {
         return listScreen("SHOWS", () -> {
             List<Row> r = new ArrayList<>();
             if (!libRows(r, true)) return r;
+            Set<String> hidden = host.libPrefs().hiddenSeriesCats();
+            List<Vod.Item> vis = visibleItems(shows, hidden);
             List<Vod.Playable> rec = host.libResume().recent("ep");
             if (!rec.isEmpty()) r.add(row("► Continue watching (" + rec.size() + ")", GREEN,
                     () -> push(resumeScreen("ep"))));
-            r.add(row("✚ Recently updated", CYAN, () -> push(items("Recently updated", newest(shows.items, 300)))));
-            r.add(row("☰ All shows (" + shows.items.size() + ")", CYAN, () -> push(items("All shows", shows.items))));
-            for (Vod.Cat c : shows.cats) r.add(row(c.name + "  (" + c.items.size() + ")", WHITE,
-                    () -> push(items(c.name, c.items))));
+            r.add(row("✚ Recently updated", CYAN, () -> push(items("Recently updated", newest(vis, 300)))));
+            r.add(row("☰ All shows (" + vis.size() + ")", CYAN, () -> push(items("All shows", vis))));
+            int hiddenCount = 0;
+            for (Vod.Cat c : shows.cats) {
+                if (hidden.contains(c.id)) { hiddenCount++; continue; }
+                Row cr = row(c.name + "  (" + c.items.size() + ")", WHITE, () -> push(items(c.name, c.items)));
+                cr.hold = () -> confirmHideCat(true, c);
+                r.add(cr);
+            }
+            r.add(row("⚙ Manage categories" + (hiddenCount > 0 ? "  (" + hiddenCount + " hidden)" : ""),
+                    YELLOW, () -> manageCatsDialog(true)));
+            r.add(row("(long-press a category to hide it)", GREY, null));
             return r;
         });
+    }
+
+    private static List<Vod.Item> visibleItems(Vod.Lib lib, Set<String> hidden) {
+        if (hidden.isEmpty()) return lib.items;
+        List<Vod.Item> out = new ArrayList<>(lib.items.size());
+        for (Vod.Item it : lib.items) if (!hidden.contains(it.catId)) out.add(it);
+        return out;
+    }
+
+    private void confirmHideCat(boolean isShows, Vod.Cat c) {
+        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Hide category?")
+                .setMessage("Hide \"" + c.name + "\" from " + (isShows ? "Shows" : "Films") + " and Search?")
+                .setPositiveButton("Hide", (d, w) -> {
+                    Prefs p = host.libPrefs();
+                    Set<String> hidden = isShows ? p.hiddenSeriesCats() : p.hiddenVodCats();
+                    hidden.add(c.id);
+                    if (isShows) p.hiddenSeriesCats(hidden); else p.hiddenVodCats(hidden);
+                    Toast.makeText(getContext(), "Hidden: " + c.name, Toast.LENGTH_SHORT).show();
+                    render();
+                })
+                .setNeutralButton("Manage all…", (d, w) -> manageCatsDialog(isShows))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void manageCatsDialog(boolean isShows) {
+        Vod.Lib lib = isShows ? shows : films;
+        if (lib == null || lib.cats.isEmpty()) return;
+        Prefs p = host.libPrefs();
+        Set<String> hidden = isShows ? p.hiddenSeriesCats() : p.hiddenVodCats();
+        int n = lib.cats.size();
+        String[] labels = new String[n];
+        boolean[] shown = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            Vod.Cat c = lib.cats.get(i);
+            labels[i] = c.name + "  (" + c.items.size() + ")";
+            shown[i] = !hidden.contains(c.id);
+        }
+        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Show " + (isShows ? "Shows" : "Films") + " categories")
+                .setMultiChoiceItems(labels, shown, (d, which, checked) -> shown[which] = checked)
+                .setPositiveButton("Save", (d, w) -> {
+                    Set<String> next = new java.util.HashSet<>();
+                    for (int i = 0; i < n; i++) if (!shown[i]) next.add(lib.cats.get(i).id);
+                    if (isShows) p.hiddenSeriesCats(next); else p.hiddenVodCats(next);
+                    render();
+                })
+                .setNeutralButton("Show all", (d, w) -> {
+                    if (isShows) p.hiddenSeriesCats(new java.util.HashSet<>());
+                    else p.hiddenVodCats(new java.util.HashSet<>());
+                    render();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     /** Adds a loading / error / no-login row and returns false while the catalogue isn't there yet. */
@@ -478,12 +571,12 @@ final class LibraryView extends LinearLayout {
     // ---------------------------------------------------------------- my videos (MediaStore + SAF)
 
     private void ensureLocalFolders() {
-        if (mediaFolders != null || localFoldersLoading) return;
+        if (mediaRoot != null || localFoldersLoading) return;
         localFoldersLoading = true;
         final Context ctx = getContext().getApplicationContext();
         final Set<String> trees = host.libPrefs().treeUris();
         catIo.execute(() -> {
-            List<Local.MediaFolder> mf = Local.mediaFolders(ctx);
+            Local.MediaNode mr = Local.mediaTree(ctx);
             List<String[]> tf = new ArrayList<>();
             for (String ts : trees) {
                 Uri u = Uri.parse(ts);
@@ -491,7 +584,7 @@ final class LibraryView extends LinearLayout {
             }
             tf.sort((a, b) -> Local.natural(a[1], b[1]));
             ui.post(() -> {
-                mediaFolders = mf;
+                mediaRoot = mr;
                 treeFolders = tf;
                 localFoldersLoading = false;
                 if (getVisibility() == VISIBLE && tab == VIDEOS && stacks.get(VIDEOS).size() <= 1) render();
@@ -506,7 +599,7 @@ final class LibraryView extends LinearLayout {
             if (!rec.isEmpty()) r.add(row("\u25ba Continue watching (" + rec.size() + ")", GREEN,
                     () -> push(resumeScreen("local"))));
 
-            if (mediaFolders == null) {
+            if (mediaRoot == null) {
                 ensureLocalFolders();
                 r.add(row("SCANNING VIDEO FOLDERS…", YELLOW, null));
             } else {
@@ -519,7 +612,7 @@ final class LibraryView extends LinearLayout {
                         if (!tf[2].isEmpty()) append(sb, "   " + tf[2], GREY);
                         Row fr = row(sb, WHITE, () -> {
                             Uri u = Uri.parse(tf[0]);
-                            push(treeFolderScreen(u, DocumentsContract.getTreeDocumentId(u), tf[1]));
+                            push(treeFolderScreen(u, DocumentsContract.getTreeDocumentId(u), tf[1], tf[1]));
                         });
                         fr.hold = () -> {
                             host.libRemoveFolder(tf[0]);
@@ -530,19 +623,23 @@ final class LibraryView extends LinearLayout {
                     r.add(row("(long-press an added folder to remove it)", GREY, null));
                 }
 
-                // 2. Device video folders via MediaStore
+                // 2. Device video folders via MediaStore (hierarchical tree)
                 r.add(heading("DEVICE VIDEOS"));
                 if (!Local.hasMediaAccess(getContext())) {
                     r.add(row("+ Allow access to device videos", YELLOW, host::libAskMedia));
                     r.add(row("Lets Retro TV browse Movies, Downloads and Camera folders automatically.", GREY, null));
-                } else if (mediaFolders.isEmpty()) {
+                } else if (mediaRoot.dirs.isEmpty() && mediaRoot.videos.isEmpty()) {
                     r.add(row("No device video folders found", GREY, null));
                 } else {
-                    for (Local.MediaFolder f : mediaFolders) {
+                    for (Local.MediaNode d : mediaRoot.dirs) {
                         SpannableStringBuilder sb = new SpannableStringBuilder();
-                        append(sb, "\u25b8 " + f.name, WHITE);
-                        append(sb, "  (" + f.videos.size() + ")", GREY);
-                        r.add(row(sb, WHITE, () -> push(mediaFolderScreen(f))));
+                        append(sb, "\u25b8 " + d.name + "/", CYAN);
+                        append(sb, "  (" + d.totalVideos + ")", GREY);
+                        r.add(row(sb, WHITE, () -> push(mediaNodeScreen(d))));
+                    }
+                    if (!mediaRoot.videos.isEmpty()) {
+                        Map<String, Vod.Playable> chain = Local.chain(mediaRoot.videos);
+                        for (Local.Entry e : mediaRoot.videos) r.add(localRow(chain.get(e.uri), null));
                     }
                 }
             }
@@ -554,17 +651,23 @@ final class LibraryView extends LinearLayout {
         });
     }
 
-    private Screen mediaFolderScreen(Local.MediaFolder f) {
-        return listScreen(f.name, () -> {
+    private Screen mediaNodeScreen(Local.MediaNode node) {
+        return listScreen(node.name, () -> {
             List<Row> r = new ArrayList<>();
-            Map<String, Vod.Playable> chain = Local.chain(f.videos);
-            for (Local.Entry e : f.videos) r.add(localRow(chain.get(e.uri), null));
+            for (Local.MediaNode d : node.dirs) {
+                SpannableStringBuilder sb = new SpannableStringBuilder();
+                append(sb, "\u25b8 " + d.name + "/", CYAN);
+                append(sb, "  (" + d.totalVideos + ")", GREY);
+                r.add(row(sb, WHITE, () -> push(mediaNodeScreen(d))));
+            }
+            Map<String, Vod.Playable> chain = Local.chain(node.videos);
+            for (Local.Entry e : node.videos) r.add(localRow(chain.get(e.uri), null));
             if (r.isEmpty()) r.add(row("No videos in this folder", GREY, null));
             return r;
         });
     }
 
-    private Screen treeFolderScreen(Uri treeUri, String docId, String title) {
+    private Screen treeFolderScreen(Uri treeUri, String docId, String title, String folderLabel) {
         final String ck = treeUri.toString() + "|" + docId;
         return listScreen(title, () -> {
             List<Row> r = new ArrayList<>();
@@ -573,7 +676,7 @@ final class LibraryView extends LinearLayout {
                 if (treeLoading.add(ck)) {
                     final Context ctx = getContext().getApplicationContext();
                     catIo.execute(() -> {
-                        Local.TreeListing l = Local.listTree(ctx, treeUri, docId, title);
+                        Local.TreeListing l = Local.listTree(ctx, treeUri, docId, folderLabel);
                         ui.post(() -> {
                             treeLoading.remove(ck);
                             treeCache.put(ck, l);
@@ -585,7 +688,8 @@ final class LibraryView extends LinearLayout {
                 return r;
             }
             for (Local.TreeDir d : listing.dirs) {
-                r.add(row("\u25b8 " + d.name + "/", CYAN, () -> push(treeFolderScreen(treeUri, d.docId, d.name))));
+                String subLabel = title.isEmpty() ? d.name : title + " / " + d.name;
+                r.add(row("\u25b8 " + d.name + "/", CYAN, () -> push(treeFolderScreen(treeUri, d.docId, d.name, subLabel))));
             }
             Map<String, Vod.Playable> chain = Local.chain(listing.videos);
             for (Local.Entry e : listing.videos) r.add(localRow(chain.get(e.uri), null));
@@ -657,7 +761,7 @@ final class LibraryView extends LinearLayout {
 
     /** The phone's files or permissions may have changed: look again next time. */
     void forgetLocal() {
-        mediaFolders = null;
+        mediaRoot = null;
         treeFolders = null;
         treeCache.clear();
         localIndex = null;
@@ -728,8 +832,11 @@ final class LibraryView extends LinearLayout {
             r.add(row(err != null ? "  couldn't load – " + err : "  still loading…", GREY, null));
             return;
         }
+        Set<String> hidden = isShows ? host.libPrefs().hiddenSeriesCats() : host.libPrefs().hiddenVodCats();
         List<Vod.Item> hits = new ArrayList<>();
-        for (Vod.Item it : lib.items) if (Vod.matches(it.norm, w)) hits.add(it);
+        for (Vod.Item it : lib.items) {
+            if (!hidden.contains(it.catId) && Vod.matches(it.norm, w)) hits.add(it);
+        }
         // names starting with the first word go first, newest first within each group
         hits.sort((a, b) -> {
             int pa = a.norm.startsWith(first) ? 0 : 1, pb = b.norm.startsWith(first) ? 0 : 1;

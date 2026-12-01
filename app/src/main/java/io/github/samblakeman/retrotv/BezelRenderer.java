@@ -25,7 +25,10 @@ import javax.microedition.khronos.opengles.GL10;
  * layout maths and CRT effects as build/shaders/adaptive-bezel.slang, plus TV static.
  */
 final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
-    interface Host { void onVideoSurface(Surface s); }
+    interface Host {
+        void onVideoSurface(Surface s);
+        void onVlcSurface(Surface s);
+    }
 
     private static final String TAG = "RetroTV";
 
@@ -110,18 +113,18 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     private final GLSurfaceView view;
     private final Host host;
 
-    private int prog, oesTex;
+    private int prog, oesTex, vlcTex;
     private final int[] bezTex = new int[3];        // 0 = wide, 1 = square, 2 = tall
     private final float[][] bezSz = new float[3][2];
-    private SurfaceTexture st;
-    private final float[] stm = new float[16];
+    private SurfaceTexture st, vlcSt;
+    private final float[] stm = new float[16], vlcStm = new float[16];
     private FloatBuffer quad;
     private int outW = 1, outH = 1;
     private final long t0 = SystemClock.uptimeMillis();
 
     private BezelSet loaded;
     private volatile BezelSet want;
-    private volatile boolean frameAvail;
+    private volatile boolean frameAvail, vlcFrameAvail, useVlcSurface;
     private volatile float srcAR = 16f / 9f;
     private volatile boolean hasVideo;
     private volatile float noiseTarget = 1f;
@@ -137,12 +140,18 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         this.host = host;
         this.want = initial;
         android.opengl.Matrix.setIdentityM(stm, 0);
+        android.opengl.Matrix.setIdentityM(vlcStm, 0);
     }
 
     void setBezelSet(BezelSet s) { want = s; view.requestRender(); }
     void setSourceAspect(float ar) { if (ar > 0.1f && ar < 10f) srcAR = ar; view.requestRender(); }
     void setHasVideo(boolean b) { hasVideo = b; view.requestRender(); }
     void setStatic(float amount) { noiseTarget = amount; view.requestRender(); }
+    void setUseVlcSurface(boolean use) { useVlcSurface = use; view.requestRender(); }
+    void setVlcBufferSize(int w, int h) {
+        SurfaceTexture s = vlcSt;
+        if (s != null && w > 0 && h > 0) s.setDefaultBufferSize(w, h);
+    }
 
     /** Shows a teletext page on the tube; null turns it off. The bitmap must not change afterwards. */
     void setText(Bitmap frame, boolean mix) {
@@ -158,22 +167,33 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         quad.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
 
-        int[] t = new int[5];
-        GLES20.glGenTextures(5, t, 0);
+        int[] t = new int[6];
+        GLES20.glGenTextures(6, t, 0);
         oesTex = t[0];
         bezTex[0] = t[1];
         bezTex[1] = t[2];
         bezTex[2] = t[3];
         textTex = t[4];
+        vlcTex = t[5];
         textDirty = true;
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+        texParams(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, vlcTex);
         texParams(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
 
         if (st != null) st.release();
         st = new SurfaceTexture(oesTex);
         st.setOnFrameAvailableListener(this);
+        if (vlcSt != null) vlcSt.release();
+        vlcSt = new SurfaceTexture(vlcTex);
+        vlcSt.setDefaultBufferSize(1280, 720);
+        vlcSt.setOnFrameAvailableListener(s -> {
+            vlcFrameAvail = true;
+            view.requestRender();
+        });
         loaded = null;                 // new context: textures must be uploaded again
         host.onVideoSurface(new Surface(st));
+        host.onVlcSurface(new Surface(vlcSt));
     }
 
     @Override
@@ -207,6 +227,15 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
                 Log.w(TAG, "updateTexImage", e);
             }
         }
+        if (vlcFrameAvail) {
+            vlcFrameAvail = false;
+            try {
+                vlcSt.updateTexImage();
+                vlcSt.getTransformMatrix(vlcStm);
+            } catch (Exception e) {
+                Log.w(TAG, "updateTexImage(vlc)", e);
+            }
+        }
 
         BezelSet.Layout L = set.layoutFor(outW, outH);
         int bi = L == set.wide ? 0 : L == set.square ? 1 : 2;
@@ -214,9 +243,10 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         noise += (noiseTarget - noise) * 0.2f;
         if (Math.abs(noiseTarget - noise) < 0.01f) noise = noiseTarget;
 
+        boolean useVlc = useVlcSurface;
         GLES20.glUseProgram(prog);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, useVlc ? vlcTex : oesTex);
         GLES20.glUniform1i(loc("uVideo"), 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bezTex[bi]);
@@ -233,7 +263,7 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         GLES20.glUniform1f(loc("uTextOn"), tf != null ? 1f : 0f);
         GLES20.glUniform1f(loc("uTextMix"), textMix ? 1f : 0f);
 
-        GLES20.glUniformMatrix4fv(loc("uSTM"), 1, false, stm, 0);
+        GLES20.glUniformMatrix4fv(loc("uSTM"), 1, false, useVlc ? vlcStm : stm, 0);
         GLES20.glUniform2f(loc("uOut"), outW, outH);
         GLES20.glUniform2f(loc("uTexSz"), bezSz[bi][0], bezSz[bi][1]);
         GLES20.glUniform4f(loc("uHole"), L.hole[0], L.hole[1], L.hole[2], L.hole[3]);

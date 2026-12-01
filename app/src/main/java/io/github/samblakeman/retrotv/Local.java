@@ -49,13 +49,15 @@ final class Local {
         }
     }
 
-    static final class MediaFolder {
-        final String bucketId, name;
+    static final class MediaNode {
+        final String name, path;
+        final List<MediaNode> dirs = new ArrayList<>();
         final List<Entry> videos = new ArrayList<>();
+        int totalVideos;
 
-        MediaFolder(String bucketId, String name) {
-            this.bucketId = bucketId;
+        MediaNode(String name, String path) {
             this.name = name;
+            this.path = path;
         }
     }
 
@@ -121,25 +123,32 @@ final class Local {
 
     // ---------------------------------------------------------------- MediaStore
 
-    static List<MediaFolder> mediaFolders(Context c) {
-        List<MediaFolder> out = new ArrayList<>();
-        if (!hasMediaAccess(c)) return out;
-        Map<String, MediaFolder> byBucket = new LinkedHashMap<>();
+    @SuppressWarnings("deprecation")
+    static MediaNode mediaTree(Context c) {
+        MediaNode root = new MediaNode("DEVICE VIDEOS", "");
+        if (!hasMediaAccess(c)) return root;
+        Map<String, MediaNode> nodes = new LinkedHashMap<>();
+        nodes.put("", root);
+        String pathCol = Build.VERSION.SDK_INT >= 29
+                ? MediaStore.Video.Media.RELATIVE_PATH
+                : MediaStore.Video.Media.DATA;
         String[] cols = {
                 MediaStore.Video.Media._ID,
                 MediaStore.Video.Media.DISPLAY_NAME,
                 MediaStore.Video.Media.SIZE,
                 MediaStore.Video.Media.BUCKET_ID,
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                pathCol,
         };
         try (Cursor cur = c.getContentResolver().query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cols, null, null, null)) {
-            if (cur == null) return out;
+            if (cur == null) return root;
             int idI = cur.getColumnIndex(MediaStore.Video.Media._ID);
             int nameI = cur.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
             int sizeI = cur.getColumnIndex(MediaStore.Video.Media.SIZE);
             int bidI = cur.getColumnIndex(MediaStore.Video.Media.BUCKET_ID);
             int bnameI = cur.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME);
+            int pathI = cur.getColumnIndex(pathCol);
             while (cur.moveToNext()) {
                 long id = cur.getLong(idI);
                 String name = nameI >= 0 ? cur.getString(nameI) : null;
@@ -149,19 +158,92 @@ final class Local {
                 if (bid == null) bid = "0";
                 String bname = bnameI >= 0 ? cur.getString(bnameI) : null;
                 if (bname == null || bname.isEmpty()) bname = "Videos";
+                String rawPath = pathI >= 0 ? cur.getString(pathI) : null;
+                List<String> parts = pathSegments(rawPath, bname);
+
+                MediaNode parent = root;
+                StringBuilder curPath = new StringBuilder();
+                for (String seg : parts) {
+                    if (curPath.length() > 0) curPath.append('/');
+                    curPath.append(seg);
+                    String key = curPath.toString();
+                    MediaNode child = nodes.get(key);
+                    if (child == null) {
+                        child = new MediaNode(seg, key);
+                        nodes.put(key, child);
+                        parent.dirs.add(child);
+                    }
+                    parent = child;
+                }
+                String folderLabel = parts.size() >= 2
+                        ? parts.get(parts.size() - 2) + " / " + parts.get(parts.size() - 1)
+                        : parts.get(0);
                 Uri u = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
-                MediaFolder f = byBucket.get(bid);
-                if (f == null) byBucket.put(bid, f = new MediaFolder(bid, bname));
-                f.videos.add(new Entry(u.toString(), name, size, bname, bid, null, null));
+                parent.videos.add(new Entry(u.toString(), name, size, folderLabel, bid, null, null));
             }
         } catch (Exception ignored) {
         }
-        for (MediaFolder f : byBucket.values()) {
-            f.videos.sort((a, b) -> natural(a.name, b.name));
-            out.add(f);
+        sortAndCount(root);
+        return root;
+    }
+
+    private static List<String> pathSegments(String rawPath, String fallbackBucket) {
+        String p = rawPath == null ? "" : rawPath.replace('\\', '/').trim();
+        if (Build.VERSION.SDK_INT < 29 && !p.isEmpty()) {
+            // DATA includes the filename and an absolute storage root like /storage/emulated/0/...
+            int lastSlash = p.lastIndexOf('/');
+            p = lastSlash > 0 ? p.substring(0, lastSlash) : "";
+            if (p.startsWith("/storage/emulated/")) {
+                int s = p.indexOf('/', "/storage/emulated/".length());
+                p = s >= 0 ? p.substring(s + 1) : "";
+            } else if (p.startsWith("/storage/")) {
+                int s = p.indexOf('/', "/storage/".length());
+                p = s >= 0 ? p.substring(s + 1) : "";
+            } else if (p.startsWith("/sdcard/")) {
+                p = p.substring("/sdcard/".length());
+            }
         }
-        out.sort((a, b) -> natural(a.name, b.name));
-        return out;
+        List<String> parts = new ArrayList<>();
+        for (String seg : p.split("/")) {
+            seg = seg.trim();
+            if (!seg.isEmpty()) parts.add(seg);
+        }
+        if (parts.isEmpty()) parts.add(fallbackBucket);
+        return parts;
+    }
+
+    private static int sortAndCount(MediaNode node) {
+        node.dirs.sort((a, b) -> natural(a.name, b.name));
+        node.videos.sort((a, b) -> natural(a.name, b.name));
+        int total = node.videos.size();
+        for (MediaNode d : node.dirs) total += sortAndCount(d);
+        node.totalVideos = total;
+        return total;
+    }
+
+    private static void walkMedia(MediaNode node, List<Entry> out) {
+        if (out.size() >= 5000) return;
+        for (Entry e : node.videos) {
+            out.add(e);
+            if (out.size() >= 5000) return;
+        }
+        for (MediaNode d : node.dirs) {
+            walkMedia(d, out);
+            if (out.size() >= 5000) return;
+        }
+    }
+
+    private static Vod.Playable findInMedia(MediaNode node, String wantUri, String wantKey) {
+        for (Entry e : node.videos) {
+            if (e.uri.equals(wantUri) || (wantKey != null && key(e.name, e.size).equals(wantKey))) {
+                return chain(node.videos).get(e.uri);
+            }
+        }
+        for (MediaNode d : node.dirs) {
+            Vod.Playable hit = findInMedia(d, wantUri, wantKey);
+            if (hit != null) return hit;
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- SAF tree folders
@@ -232,12 +314,8 @@ final class Local {
     static List<Entry> index(Context c, Set<String> treeUris) {
         List<Entry> out = new ArrayList<>();
         if (hasMediaAccess(c)) {
-            for (MediaFolder f : mediaFolders(c)) {
-                for (Entry e : f.videos) {
-                    out.add(e);
-                    if (out.size() >= 5000) return out;
-                }
-            }
+            walkMedia(mediaTree(c), out);
+            if (out.size() >= 5000) return out;
         }
         for (String ts : treeUris) {
             if (out.size() >= 5000) break;
@@ -258,8 +336,10 @@ final class Local {
             out.add(e);
             if (out.size() >= 5000) return;
         }
+        String parentTail = label.contains(" / ") ? label.substring(label.lastIndexOf(" / ") + 3) : label;
         for (TreeDir d : l.dirs) {
-            walkTree(c, tree, d.docId, d.name, depth + 1, out);
+            String nextLabel = parentTail.isEmpty() ? d.name : parentTail + " / " + d.name;
+            walkTree(c, tree, d.docId, nextLabel, depth + 1, out);
             if (out.size() >= 5000) return;
         }
     }
@@ -270,14 +350,11 @@ final class Local {
      */
     static Vod.Playable withNext(Context c, Vod.Playable p, Set<String> treeUris) {
         if (p == null || p.localUri == null) return p;
-        // 1. Check MediaStore bucket if this is a MediaStore video URI
-        if (p.localUri.startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()) && hasMediaAccess(c)) {
-            for (MediaFolder f : mediaFolders(c)) {
-                Map<String, Vod.Playable> ch = chain(f.videos);
-                Vod.Playable hit = ch.get(p.localUri);
-                if (hit != null) return hit;
-            }
-            return p;
+        // 1. Check MediaStore tree if this is a MediaStore video URI (or matches a MediaStore file)
+        if (hasMediaAccess(c)) {
+            Vod.Playable hit = findInMedia(mediaTree(c), p.localUri, p.localKey);
+            if (hit != null) return hit;
+            if (p.localUri.startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString())) return p;
         }
         // 2. Check persisted SAF trees by URI or matching filename+size
         for (String ts : treeUris) {
@@ -301,8 +378,10 @@ final class Local {
                 return chain(l.videos).get(e.uri);
             }
         }
+        String parentTail = label.contains(" / ") ? label.substring(label.lastIndexOf(" / ") + 3) : label;
         for (TreeDir d : l.dirs) {
-            Vod.Playable hit = findInTree(c, tree, d.docId, d.name, wantUri, wantKey, depth + 1);
+            String nextLabel = parentTail.isEmpty() ? d.name : parentTail + " / " + d.name;
+            Vod.Playable hit = findInTree(c, tree, d.docId, nextLabel, wantUri, wantKey, depth + 1);
             if (hit != null) return hit;
         }
         return null;

@@ -31,6 +31,7 @@ final class Prefs {
     void clearLogin() {
         sp.edit().remove("server").remove("user").remove("pass")
                 .remove("lastStream").remove("lastCat")
+                .remove("hiddenLiveCats").remove("hiddenVodCats").remove("hiddenSeriesCats")
                 .putBoolean("skipped", true)
                 .putLong("stamp", System.currentTimeMillis()).apply();
     }
@@ -57,6 +58,15 @@ final class Prefs {
 
     Set<String> favs() { return new HashSet<>(sp.getStringSet("favs", new HashSet<>())); }
     void favs(Set<String> f) { sp.edit().putStringSet("favs", new HashSet<>(f)).apply(); }
+
+    Set<String> hiddenLiveCats() { return new HashSet<>(sp.getStringSet("hiddenLiveCats", new HashSet<>())); }
+    void hiddenLiveCats(Set<String> s) { sp.edit().putStringSet("hiddenLiveCats", new HashSet<>(s)).apply(); }
+
+    Set<String> hiddenVodCats() { return new HashSet<>(sp.getStringSet("hiddenVodCats", new HashSet<>())); }
+    void hiddenVodCats(Set<String> s) { sp.edit().putStringSet("hiddenVodCats", new HashSet<>(s)).apply(); }
+
+    Set<String> hiddenSeriesCats() { return new HashSet<>(sp.getStringSet("hiddenSeriesCats", new HashSet<>())); }
+    void hiddenSeriesCats(Set<String> s) { sp.edit().putStringSet("hiddenSeriesCats", new HashSet<>(s)).apply(); }
 
     /** Persisted SAF folder tree URIs added by the user for local video playback. */
     Set<String> treeUris() { return new LinkedHashSet<>(sp.getStringSet("trees", new HashSet<>())); }

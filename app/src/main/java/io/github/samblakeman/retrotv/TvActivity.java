@@ -1,6 +1,7 @@
 package io.github.samblakeman.retrotv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -13,7 +14,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.DisplayCutout;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -60,7 +63,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class TvActivity extends Activity implements BezelRenderer.Host, GuideView.Host, LibraryView.Host,
-        TeletextView.Host, Teletext.TvSource {
+        TeletextView.Host, Teletext.TvSource, VlcFallback.Host {
     private static final int GREEN = Color.rgb(90, 255, 120);
     private static final String FAV = "__fav", ALL = "__all";
     private static final int REQ_MEDIA = 101, REQ_TREE = 102;
@@ -84,8 +87,11 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private GLSurfaceView glView;
     private BezelRenderer renderer;
     private TextView osdCh, osdInfo;
-    private LinearLayout panel;
+    private LinearLayout panel, panelModes, panelActions, panelHead;
     private TextView catTitle, catPrev, catNext;
+    private TextView btnTv, btnFilms, btnShows, btnMine, btnFind, btnGear, btnGuide, btnText, btnReload;
+    private Boolean panelNarrow;
+    private int cutoutTop, cutoutLeft, cutoutRight;
     private ListView list;
     private ChannelAdapter adapter;
     private GestureDetector gestures;
@@ -101,18 +107,24 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private Vod.Playable vod;               // null = watching live TV or standby menu
     private boolean liveOn;                 // a live channel is loaded in the player
     private boolean vodFailed;
-    private LinearLayout transport;
-    private TextView tTitle, tSub, tPlay, tTime, tDur, tAudio, tSubs;
+    private LinearLayout transport, tSeekRow, tBtnRow;
+    private TextView tTitle, tSub, tStop, tPlay, tTime, tDur, tAudio, tSubs, tList;
+    private Boolean transportNarrow;
     private SeekBar seek;
     private boolean seeking;
     private TextView subs;
     private int ticks;
 
     private ExoPlayer player;
-    private Surface videoSurface;
+    private VlcFallback vlc;
+    private boolean triedVlc;
+    private Surface videoSurface, vlcSurface;
 
     private Xtream xt;
     private long loadedStamp = -1;
+    private final List<Xtream.Category> rawProvCats = new ArrayList<>();
+    private final List<Xtream.Channel> rawAll = new ArrayList<>();
+    private Set<String> appliedHiddenLive = new HashSet<>();
     private final List<Xtream.Category> cats = new ArrayList<>();   // incl. Favourites + All
     private final Map<String, List<Xtream.Channel>> byCat = new LinkedHashMap<>();
     private final List<Xtream.Channel> all = new ArrayList<>();
@@ -139,6 +151,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         set = sets.containsKey(prefs.bezelSet()) ? sets.get(prefs.bezelSet()) : sets.get("tvwide");
         testUrl = getIntent().getStringExtra("url");
         resume = new Vod.Resume(this);
+        vlc = new VlcFallback(this, this);
         if (isView(getIntent())) pendingView = getIntent();
         buildUi();
     }
@@ -207,6 +220,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     protected void onStop() {
         saveVodPos();
         ui.removeCallbacksAndMessages(null);
+        if (vlc != null) vlc.stop();
         if (player != null) {
             player.release();
             player = null;
@@ -221,6 +235,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         epg.shutdown();
         if (teletext != null) teletext.shutdown();
         if (lib != null) lib.shutdown();
+        if (vlc != null) vlc.release();
         super.onDestroy();
     }
 
@@ -233,6 +248,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private void clearIptv() {
         xt = null;
         epg.setXtream(null);
+        rawProvCats.clear();
+        rawAll.clear();
         cats.clear();
         byCat.clear();
         all.clear();
@@ -287,7 +304,24 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         lib = new LibraryView(this, this);
         lib.setVisibility(View.GONE);
         root.addView(lib, new FrameLayout.LayoutParams(-1, -1));
-        root.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> layoutHole());
+        root.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> {
+            if (r - l != or - ol || bt - t != ob - ot) root.post(this::layoutHole);
+        });
+        if (Build.VERSION.SDK_INT >= 28) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                DisplayCutout dc = insets.getDisplayCutout();
+                int nt = dc != null ? dc.getSafeInsetTop() : 0;
+                int nl = dc != null ? dc.getSafeInsetLeft() : 0;
+                int nr = dc != null ? dc.getSafeInsetRight() : 0;
+                if (nt != cutoutTop || nl != cutoutLeft || nr != cutoutRight) {
+                    cutoutTop = nt;
+                    cutoutLeft = nl;
+                    cutoutRight = nr;
+                    layoutHole();
+                }
+                return insets;
+            });
+        }
 
         gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
@@ -370,21 +404,21 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         int pad = dp(10);
         panel.setPadding(pad, pad, pad, pad);
 
-        LinearLayout modes = new LinearLayout(this);
-        modes.setGravity(Gravity.CENTER_VERTICAL);
-        modes.setBackgroundColor(Color.rgb(0, 0, 170));
-        TextView tv = headButton("TV", null);
-        tv.setTextColor(Color.BLACK);
-        tv.setBackgroundColor(Color.rgb(255, 230, 60));
-        TextView films = headButton("FILMS", v -> openLibrary(LibraryView.FILMS));
-        TextView shows = headButton("SHOWS", v -> openLibrary(LibraryView.SHOWS));
-        TextView find = headButton("FIND", v -> openLibrary(LibraryView.SEARCH));
-        TextView mine = headButton("VIDEOS", v -> openLibrary(LibraryView.VIDEOS));
-        TextView gear = headButton("⚙", v -> {
+        panelModes = new LinearLayout(this);
+        panelModes.setGravity(Gravity.CENTER_VERTICAL);
+        panelModes.setBackgroundColor(Color.rgb(0, 0, 170));
+        btnTv = headButton("TV", null);
+        btnTv.setTextColor(Color.BLACK);
+        btnTv.setBackgroundColor(Color.rgb(255, 230, 60));
+        btnFilms = headButton("FILMS", v -> openLibrary(LibraryView.FILMS));
+        btnShows = headButton("SHOWS", v -> openLibrary(LibraryView.SHOWS));
+        btnFind = headButton("FIND", v -> openLibrary(LibraryView.SEARCH));
+        btnMine = headButton("VIDEOS", v -> openLibrary(LibraryView.VIDEOS));
+        btnGear = headButton("⚙", v -> {
             hidePanel();
             startActivity(new Intent(this, SetupActivity.class));
         });
-        TextView reload = headButton("↻", v -> {
+        btnReload = headButton("↻", v -> {
             hidePanel();
             if (!prefs.hasLogin()) {
                 startActivity(new Intent(this, SetupActivity.class));
@@ -393,37 +427,35 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             Toast.makeText(this, "Refreshing channel list…", Toast.LENGTH_SHORT).show();
             loadChannels();
         });
-        for (TextView t : new TextView[]{tv, films, shows, mine, find, reload, gear}) {
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            if (t != tv) t.setTextColor(Color.WHITE);
+        btnGuide = headButton("▦", v -> openGuide());
+        btnText = headButton("TXT", v -> openTeletext());
+        btnText.setTextColor(Color.rgb(255, 230, 60));
+        for (TextView t : new TextView[]{btnFilms, btnShows, btnMine, btnFind, btnGear}) {
+            t.setTextColor(Color.WHITE);
         }
-        modes.addView(tv, new LinearLayout.LayoutParams(0, dp(44), 0.7f));
-        modes.addView(films, new LinearLayout.LayoutParams(0, dp(44), 1.2f));
-        modes.addView(shows, new LinearLayout.LayoutParams(0, dp(44), 1.2f));
-        modes.addView(mine, new LinearLayout.LayoutParams(0, dp(44), 1.35f));
-        modes.addView(find, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
-        modes.addView(gear, new LinearLayout.LayoutParams(0, dp(44), 0.6f));
-        panel.addView(modes);
+        panel.addView(panelModes);
 
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
+        panelActions = new LinearLayout(this);
+        panelActions.setGravity(Gravity.CENTER_VERTICAL);
+        panelActions.setBackgroundColor(Color.rgb(10, 14, 40));
+        panelActions.setVisibility(View.GONE);
+        panel.addView(panelActions);
+
+        panelHead = new LinearLayout(this);
+        panelHead.setGravity(Gravity.CENTER_VERTICAL);
         catPrev = headButton("◄", v -> switchCat(-1));
-        catTitle = headButton("", null);
+        catTitle = headButton("", v -> openCategoryPicker());
         catTitle.setGravity(Gravity.CENTER);
+        catTitle.setEllipsize(TextUtils.TruncateAt.END);
+        catTitle.setPadding(dp(4), 0, dp(4), 0);
+        catTitle.setOnLongClickListener(v -> {
+            confirmHideCurrentCat();
+            return true;
+        });
         catNext = headButton("►", v -> switchCat(1));
-        head.addView(catPrev, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        head.addView(catTitle, new LinearLayout.LayoutParams(0, dp(48), 1));
-        head.addView(catNext, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        TextView guideBtn = headButton("▦", v -> openGuide());
-        head.addView(guideBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        TextView textBtn = headButton("TXT", v -> openTeletext());
-        textBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        textBtn.setTextColor(Color.rgb(255, 230, 60));
-        head.addView(textBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        head.addView(reload, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        reload.setTextColor(GREEN);
-        reload.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        panel.addView(head);
+        panel.addView(panelHead);
+
+        layoutPanelHeader(false);
 
         list = new ListView(this);
         list.setDividerHeight(0);
@@ -448,6 +480,69 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         panel.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
 
         root.addView(panel, new FrameLayout.LayoutParams(-1, -1, Gravity.START));
+    }
+
+    /** Switches panel header between spacious 3-row portrait layout and compact 2-row wide layout. */
+    private void layoutPanelHeader(boolean narrow) {
+        if (panelNarrow != null && panelNarrow == narrow) return;
+        panelNarrow = narrow;
+        panelModes.removeAllViews();
+        panelActions.removeAllViews();
+        panelHead.removeAllViews();
+        if (narrow) {
+            for (TextView t : new TextView[]{btnTv, btnFilms, btnShows, btnMine, btnFind}) {
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                t.setPadding(dp(2), 0, dp(2), 0);
+            }
+            panelModes.addView(btnTv, new LinearLayout.LayoutParams(0, dp(44), 0.72f));
+            panelModes.addView(btnFilms, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
+            panelModes.addView(btnShows, new LinearLayout.LayoutParams(0, dp(44), 1.05f));
+            panelModes.addView(btnMine, new LinearLayout.LayoutParams(0, dp(44), 1.18f));
+            panelModes.addView(btnFind, new LinearLayout.LayoutParams(0, dp(44), 0.95f));
+
+            btnGuide.setText("▦ GUIDE");
+            btnGuide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            btnText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            btnReload.setTextColor(GREEN);
+            btnReload.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            btnGear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            panelActions.setVisibility(View.VISIBLE);
+            panelActions.addView(btnGuide, new LinearLayout.LayoutParams(0, dp(42), 1.35f));
+            panelActions.addView(btnText, new LinearLayout.LayoutParams(0, dp(42), 0.9f));
+            panelActions.addView(btnReload, new LinearLayout.LayoutParams(0, dp(42), 0.85f));
+            panelActions.addView(btnGear, new LinearLayout.LayoutParams(0, dp(42), 0.85f));
+
+            catTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            panelHead.addView(catPrev, new LinearLayout.LayoutParams(dp(46), dp(46)));
+            panelHead.addView(catTitle, new LinearLayout.LayoutParams(0, dp(46), 1));
+            panelHead.addView(catNext, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        } else {
+            for (TextView t : new TextView[]{btnTv, btnFilms, btnShows, btnMine, btnFind, btnGear}) {
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                t.setPadding(dp(2), 0, dp(2), 0);
+            }
+            panelModes.addView(btnTv, new LinearLayout.LayoutParams(0, dp(44), 0.7f));
+            panelModes.addView(btnFilms, new LinearLayout.LayoutParams(0, dp(44), 1.2f));
+            panelModes.addView(btnShows, new LinearLayout.LayoutParams(0, dp(44), 1.2f));
+            panelModes.addView(btnMine, new LinearLayout.LayoutParams(0, dp(44), 1.35f));
+            panelModes.addView(btnFind, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
+            panelModes.addView(btnGear, new LinearLayout.LayoutParams(0, dp(44), 0.6f));
+
+            panelActions.setVisibility(View.GONE);
+
+            btnGuide.setText("▦");
+            btnGuide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            btnText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            btnReload.setTextColor(GREEN);
+            btnReload.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            catTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            panelHead.addView(catPrev, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            panelHead.addView(catTitle, new LinearLayout.LayoutParams(0, dp(48), 1));
+            panelHead.addView(catNext, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            panelHead.addView(btnGuide, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            panelHead.addView(btnText, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            panelHead.addView(btnReload, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
     }
 
     private void handleNoIptvMenu(int pos) {
@@ -475,10 +570,23 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         return t;
     }
 
+    private int lastLayoutW, lastLayoutH, lastCutoutTop, lastCutoutLeft, lastCutoutRight;
+    private BezelSet lastLayoutSet;
+
     /** Positions the OSD box over the bezel's picture hole and sizes the channel panel. */
     private void layoutHole() {
         int w = root.getWidth(), h = root.getHeight();
         if (w == 0 || h == 0) return;
+        if (w == lastLayoutW && h == lastLayoutH && set == lastLayoutSet
+                && cutoutTop == lastCutoutTop && cutoutLeft == lastCutoutLeft && cutoutRight == lastCutoutRight) {
+            return;
+        }
+        lastLayoutW = w;
+        lastLayoutH = h;
+        lastLayoutSet = set;
+        lastCutoutTop = cutoutTop;
+        lastCutoutLeft = cutoutLeft;
+        lastCutoutRight = cutoutRight;
         RectF r = set.layoutFor(w, h).hole(w, h);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) holeBox.getLayoutParams();
         lp.width = (int) r.width();
@@ -505,18 +613,38 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         FrameLayout.LayoutParams kl = (FrameLayout.LayoutParams) ttKeys.getLayoutParams();
         kl.bottomMargin = h > w ? dp(24) : dp(8);
         ttKeys.setLayoutParams(kl);
-        int m = (int) (r.height() * 0.06f);
-        holeBox.setPadding(m * 3 / 2, m, m * 3 / 2, m);
+
+        boolean narrowHole = r.width() < dp(460);
+        if (narrowHole) {
+            holeBox.setPadding(dp(6), dp(4), dp(6), dp(4));
+        } else {
+            int m = (int) (r.height() * 0.06f);
+            holeBox.setPadding(m * 3 / 2, m, m * 3 / 2, m);
+        }
         osdCh.setTextSize(TypedValue.COMPLEX_UNIT_PX, r.height() * 0.085f);
         osdInfo.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(r.height() * 0.045f, dp(13)));
-        float small = Math.max(r.height() * 0.042f, dp(12));
-        tTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(r.height() * 0.06f, dp(15)));
-        for (TextView t : new TextView[]{tSub, tTime, tDur}) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, small);
-        for (TextView t : new TextView[]{tPlay, tAudio, tSubs}) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, small * 1.25f);
+        if (narrowHole) {
+            tTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(13));
+            for (TextView t : new TextView[]{tSub, tTime, tDur}) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(11));
+            for (TextView t : new TextView[]{tStop, tPlay, tAudio, tSubs, tList}) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(15));
+        } else {
+            float small = Math.max(r.height() * 0.042f, dp(12));
+            tTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(r.height() * 0.06f, dp(15)));
+            for (TextView t : new TextView[]{tSub, tTime, tDur}) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, small);
+            for (TextView t : new TextView[]{tStop, tPlay, tAudio, tSubs, tList}) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, small * 1.25f);
+        }
+        layoutTransport(narrowHole);
+        if (transport.getVisibility() == View.VISIBLE) {
+            transport.post(() -> subs.setTranslationY(-transport.getHeight()));
+        }
         subs.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(r.height() * 0.05f, dp(13)));
 
+        boolean narrowScreen = w < dp(460);
+        layoutPanelHeader(narrowScreen);
+        int pad = narrowScreen ? dp(8) : dp(10);
+        panel.setPadding(pad + cutoutLeft, pad + cutoutTop, pad + cutoutRight, pad);
         ViewGroup.LayoutParams pl = panel.getLayoutParams();
-        pl.width = (int) Math.min(w * (w > h ? 0.5f : 0.85f), dp(600));
+        pl.width = narrowScreen ? w : (int) Math.min(w * (w > h ? 0.5f : 0.85f), dp(600));
         panel.setLayoutParams(pl);
     }
 
@@ -678,30 +806,57 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     /** refresh = a newer list arrived while already watching: update lists, don't retune. */
     private void onChannels(List<Xtream.Category> provCats, List<Xtream.Channel> chans, boolean refresh) {
-        all.clear();
-        all.addAll(chans);
+        rawAll.clear();
+        rawAll.addAll(chans);
         byCat.clear();
         for (Xtream.Channel c : chans) {
             List<Xtream.Channel> l = byCat.get(c.catId);
             if (l == null) byCat.put(c.catId, l = new ArrayList<>());
             l.add(c);
         }
+        rawProvCats.clear();
+        for (Xtream.Category c : provCats) if (byCat.containsKey(c.id)) rawProvCats.add(c);
+
+        rebuildLiveCategories(refresh);
+    }
+
+    /** Applies hidden live categories to cats/all without refetching from the server. */
+    private void rebuildLiveCategories(boolean keepPlaying) {
+        Set<String> hidden = prefs.hiddenLiveCats();
+        appliedHiddenLive = new HashSet<>(hidden);
+
+        all.clear();
+        for (Xtream.Channel c : rawAll) {
+            if (!hidden.contains(c.catId)) all.add(c);
+        }
+
+        String wantCat = !cats.isEmpty() && catIdx >= 0 && catIdx < cats.size()
+                ? cats.get(catIdx).id : prefs.lastCat();
         cats.clear();
         cats.add(new Xtream.Category(FAV, "★ Favourites"));
         cats.add(new Xtream.Category(ALL, "All channels"));
-        for (Xtream.Category c : provCats) if (byCat.containsKey(c.id)) cats.add(c);
+        for (Xtream.Category c : rawProvCats) {
+            if (!hidden.contains(c.id)) cats.add(c);
+        }
 
         catIdx = 1;
-        for (int i = 0; i < cats.size(); i++) if (cats.get(i).id.equals(prefs.lastCat())) catIdx = i;
+        for (int i = 0; i < cats.size(); i++) if (cats.get(i).id.equals(wantCat)) catIdx = i;
         selectCat(catIdx);
 
-        if (refresh && current != null) {
-            for (Xtream.Channel c : all) if (c.id.equals(current.id)) current = c;
+        if (guide.getVisibility() == View.VISIBLE) guide.resetRows();
+
+        if (keepPlaying && current != null) {
+            for (Xtream.Channel c : rawAll) if (c.id.equals(current.id)) current = c;
             adapter.notifyDataSetChanged();
             return;
         }
+        if (keepPlaying) return;
+
         Xtream.Channel start = null;
         for (Xtream.Channel c : all) if (c.id.equals(prefs.lastStream())) start = c;
+        if (start == null) {
+            for (Xtream.Channel c : rawAll) if (c.id.equals(prefs.lastStream()) && favSet.contains(c.id)) start = c;
+        }
         if (start == null && !curList.isEmpty()) start = curList.get(0);
         if (start == null && !all.isEmpty()) start = all.get(0);
         if (start != null) play(start);
@@ -715,11 +870,11 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             curList = all;
         } else if (c.id.equals(FAV)) {
             curList = new ArrayList<>();
-            for (Xtream.Channel ch : all) if (favSet.contains(ch.id)) curList.add(ch);
+            for (Xtream.Channel ch : rawAll) if (favSet.contains(ch.id)) curList.add(ch);
         } else {
             curList = byCat.get(c.id);
         }
-        catTitle.setText(c.name + "  (" + curList.size() + ")");
+        catTitle.setText(c.name + " (" + curList.size() + ") ▾");
         prefs.lastCat(c.id);
         adapter.notifyDataSetChanged();
     }
@@ -728,6 +883,97 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         if (cats.isEmpty()) return;
         selectCat(catIdx + d);
         list.setSelection(0);
+    }
+
+    private void openCategoryPicker() {
+        if (cats.isEmpty()) return;
+        String[] labels = new String[cats.size()];
+        for (int i = 0; i < cats.size(); i++) {
+            Xtream.Category c = cats.get(i);
+            int cnt;
+            if (c.id.equals(ALL)) cnt = all.size();
+            else if (c.id.equals(FAV)) {
+                cnt = 0;
+                for (Xtream.Channel ch : rawAll) if (favSet.contains(ch.id)) cnt++;
+            } else {
+                List<Xtream.Channel> l = byCat.get(c.id);
+                cnt = l == null ? 0 : l.size();
+            }
+            labels[i] = c.name + "  (" + cnt + ")";
+        }
+        int hiddenCount = 0;
+        Set<String> hidden = prefs.hiddenLiveCats();
+        for (Xtream.Category c : rawProvCats) if (hidden.contains(c.id)) hiddenCount++;
+        String manageLabel = hiddenCount > 0
+                ? "Hide / Show categories (" + hiddenCount + " hidden)"
+                : "Hide / Show categories…";
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Live TV categories")
+                .setSingleChoiceItems(labels, catIdx, (d, which) -> {
+                    d.dismiss();
+                    selectCat(which);
+                    list.setSelection(0);
+                })
+                .setNeutralButton(manageLabel, (d, w) -> manageLiveCategories())
+                .setNegativeButton("Close", null)
+                .create();
+        dlg.setOnDismissListener(d -> immersive());
+        dlg.show();
+    }
+
+    private void confirmHideCurrentCat() {
+        if (cats.isEmpty()) return;
+        Xtream.Category c = cats.get(catIdx);
+        if (c.id.equals(FAV) || c.id.equals(ALL)) {
+            manageLiveCategories();
+            return;
+        }
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Hide category?")
+                .setMessage("Hide \"" + c.name + "\" from Live TV, Guide and Search?")
+                .setPositiveButton("Hide", (d, w) -> {
+                    Set<String> hidden = prefs.hiddenLiveCats();
+                    hidden.add(c.id);
+                    prefs.hiddenLiveCats(hidden);
+                    Toast.makeText(this, "Hidden: " + c.name, Toast.LENGTH_SHORT).show();
+                    rebuildLiveCategories(true);
+                })
+                .setNeutralButton("Manage all…", (d, w) -> manageLiveCategories())
+                .setNegativeButton("Cancel", null)
+                .create();
+        dlg.setOnDismissListener(d -> immersive());
+        dlg.show();
+    }
+
+    private void manageLiveCategories() {
+        if (rawProvCats.isEmpty()) return;
+        Set<String> hidden = prefs.hiddenLiveCats();
+        int n = rawProvCats.size();
+        String[] labels = new String[n];
+        boolean[] shown = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            Xtream.Category c = rawProvCats.get(i);
+            List<Xtream.Channel> l = byCat.get(c.id);
+            labels[i] = c.name + "  (" + (l == null ? 0 : l.size()) + ")";
+            shown[i] = !hidden.contains(c.id);
+        }
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Show Live TV categories")
+                .setMultiChoiceItems(labels, shown, (d, which, checked) -> shown[which] = checked)
+                .setPositiveButton("Save", (d, w) -> {
+                    Set<String> next = new HashSet<>();
+                    for (int i = 0; i < n; i++) if (!shown[i]) next.add(rawProvCats.get(i).id);
+                    prefs.hiddenLiveCats(next);
+                    rebuildLiveCategories(true);
+                })
+                .setNeutralButton("Show all", (d, w) -> {
+                    prefs.hiddenLiveCats(new HashSet<>());
+                    rebuildLiveCategories(true);
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        dlg.setOnDismissListener(d -> immersive());
+        dlg.show();
     }
 
     private void toggleFav(Xtream.Channel c) {
@@ -828,6 +1074,11 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             @Override public void onTracksChanged(Tracks tracks) {
                 tech = describe(tracks);
                 diag("tracks: " + tech);
+                if (vod != null && vod.isLocal() && !triedVlc && !isVlcActive() && hasAudioButNoSupportedVideo(tracks)) {
+                    triedVlc = true;
+                    diag("exo has no supported video track, falling back to VLC");
+                    playVodVlc(vod, Math.max(lastPos, resume.pos(vod.key())));
+                }
             }
         });
         player.addAnalyticsListener(new AnalyticsListener() {
@@ -850,6 +1101,32 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         if (videoSurface != null) player.setVideoSurface(videoSurface);
     }
 
+    private boolean isVlcActive() { return vlc != null && vlc.isActive(); }
+
+    private static boolean hasAudioButNoSupportedVideo(Tracks tracks) {
+        boolean hasAudio = false, hasSupportedVideo = false;
+        for (Tracks.Group g : tracks.getGroups()) {
+            for (int i = 0; i < g.length; i++) {
+                if (g.getType() == C.TRACK_TYPE_AUDIO) hasAudio = true;
+                else if (g.getType() == C.TRACK_TYPE_VIDEO && g.isTrackSupported(i)) hasSupportedVideo = true;
+            }
+        }
+        return hasAudio && !hasSupportedVideo;
+    }
+
+    private void stopVlcAndAttachExo() {
+        if (vlc != null && vlc.isActive()) vlc.stop();
+        if (renderer != null) renderer.setUseVlcSurface(false);
+        if (player != null && videoSurface != null) player.setVideoSurface(videoSurface);
+    }
+
+    private void detachExoForVlc() {
+        if (player != null) {
+            player.stop();
+            player.clearMediaItems();
+        }
+    }
+
     @Override
     public void onVideoSurface(Surface s) {
         ui.post(() -> {
@@ -858,8 +1135,17 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         });
     }
 
+    @Override
+    public void onVlcSurface(Surface s) {
+        ui.post(() -> {
+            vlcSurface = s;
+            if (isVlcActive()) vlc.attachSurface(s);
+        });
+    }
+
     private void play(Xtream.Channel c) {
         if (vod != null) endVod();
+        stopVlcAndAttachExo();
         boolean wantSoft = prefs.softAvcLive();
         if (preferSoftwareAvc != wantSoft && player != null) player.stop();
         preferSoftwareAvc = wantSoft;
@@ -873,6 +1159,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     }
 
     private void playUrl(String url) {
+        stopVlcAndAttachExo();
         current = new Xtream.Channel("test", "0", "TEST STREAM", "");
         startStream(url);
         osd("CH 000", "TEST STREAM", false);
@@ -897,6 +1184,12 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     private void onStreamError(PlaybackException e) {
         if (vod != null) {
+            if (vod.isLocal() && !triedVlc) {
+                triedVlc = true;
+                diag("exo failed (" + e.getErrorCodeName() + "), falling back to VLC");
+                playVodVlc(vod, Math.max(lastPos, resume.pos(vod.key())));
+                return;
+            }
             if (!triedAlt) {                            // one quiet retry from where it stopped
                 triedAlt = true;
                 final Vod.Playable p = vod;
@@ -1253,7 +1546,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             hideOsd.run();
             if (vod != null) {
                 hideTransport();
-                if (player != null) player.setPlayWhenReady(false);
+                if (isVlcActive()) vlc.setPlayWhenReady(false);
+                else if (player != null) player.setPlayWhenReady(false);
                 saveVodPos();
             } else if (player != null) {
                 player.stop();
@@ -1263,7 +1557,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         } else {
             standby = false;
             if (vod != null) {
-                if (player != null) player.setPlayWhenReady(true);
+                if (isVlcActive()) vlc.setPlayWhenReady(true);
+                else if (player != null) player.setPlayWhenReady(true);
             } else if (current != null) {
                 play(current);
             } else if (!prefs.hasLogin()) {
@@ -1407,6 +1702,9 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     @Override
     protected void onResume() {
         super.onResume();
+        if (!rawProvCats.isEmpty() && !prefs.hiddenLiveCats().equals(appliedHiddenLive)) {
+            rebuildLiveCategories(true);
+        }
         if (lib.getVisibility() == View.VISIBLE) {
             lib.forgetLocal();
             lib.refresh();
@@ -1496,18 +1794,15 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         liveOn = false;
         vod = p;
         vodFailed = false;
-        if (!again) triedAlt = false;
+        if (!again) {
+            triedAlt = false;
+            triedVlc = false;
+        }
         tech = "";
         lastPos = Math.max(0, startMs);
         ui.removeCallbacks(retry);
         ui.removeCallbacks(nextJob);
         if (epgJob != null) ui.removeCallbacks(epgJob);
-        if (preferSoftwareAvc || wasLive) player.stop();
-        preferSoftwareAvc = false;
-        renderer.setStatic(0.9f);
-        player.setMediaItem(new MediaItem.Builder().setUri(p.url(xt)).build(), lastPos);
-        player.prepare();
-        player.setPlayWhenReady(true);
         subs.setText("");
         subs.setVisibility(View.GONE);
         tTitle.setText(p.title);
@@ -1521,14 +1816,93 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         showTransport(false);
         ui.removeCallbacks(tick);
         ui.post(tick);
+
+        if (VlcFallback.preferFor(p)) {
+            triedVlc = true;
+            playVodVlc(p, lastPos);
+            diag("vod(vlc) " + p.key() + " from " + Vod.clock(lastPos));
+            return;
+        }
+
+        stopVlcAndAttachExo();
+        if (preferSoftwareAvc || wasLive) player.stop();
+        preferSoftwareAvc = false;
+        renderer.setStatic(0.9f);
+        player.setMediaItem(new MediaItem.Builder().setUri(p.url(xt)).build(), lastPos);
+        player.prepare();
+        player.setPlayWhenReady(true);
         diag("vod " + p.key() + " from " + Vod.clock(lastPos));
     }
 
+    private void playVodVlc(Vod.Playable p, long startMs) {
+        detachExoForVlc();
+        renderer.setUseVlcSurface(true);
+        renderer.setHasVideo(false);
+        renderer.setStatic(0.9f);
+        vlc.play(p.url(xt), startMs, vlcSurface);
+    }
+
+    @Override
+    public void onVlcVideoSize(int width, int height, float ar) {
+        renderer.setVlcBufferSize(width, height);
+        renderer.setSourceAspect(ar);
+        renderer.setHasVideo(true);
+        renderer.setStatic(0f);
+        vodFailed = false;
+        if (vod != null && vod.isLocal() && bezelAuto) useBezel(ar < 1.55f ? "tvcrt" : "tvwide");
+        diag("vlc video " + width + "x" + height + " ar=" + String.format(java.util.Locale.ROOT, "%.2f", ar));
+    }
+
+    @Override
+    public void onVlcPlaying(boolean playing) {
+        if (playing) {
+            renderer.setHasVideo(true);
+            renderer.setStatic(0f);
+            vodFailed = false;
+        }
+        tPlay.setText(playing ? "❚❚" : "►");
+        if (vod != null && !playing) showTransport(true);
+        else if (vod != null && playing) scheduleHideTransport();
+    }
+
+    @Override
+    public void onVlcBuffering(boolean buffering) {
+        if (buffering) renderer.setStatic(0.35f);
+        else renderer.setStatic(0f);
+    }
+
+    @Override
+    public void onVlcEnded() {
+        if (vod != null) onVodEnded();
+    }
+
+    @Override
+    public void onVlcError(String message) {
+        if (vod == null) return;
+        vodFailed = true;
+        renderer.setStatic(0.9f);
+        osd(null, "PLAYBACK ERROR  " + message + "\nTAP TO TRY AGAIN · BACK FOR THE LIST", true);
+    }
+
+    @Override
+    public void onVlcDiag(String line) {
+        diag(line);
+    }
+
     private void saveVodPos() {
-        if (vod == null || player == null) return;
-        if (player.getPlaybackState() != Player.STATE_IDLE) lastPos = player.getCurrentPosition();
-        long dur = player.getDuration();
-        resume.save(vod, lastPos, dur == C.TIME_UNSET ? 0 : dur);
+        if (vod == null) return;
+        long dur;
+        if (isVlcActive()) {
+            long p = vlc.positionMs();
+            if (p > 0) lastPos = p;
+            dur = vlc.durationMs();
+        } else {
+            if (player == null) return;
+            if (player.getPlaybackState() != Player.STATE_IDLE) lastPos = player.getCurrentPosition();
+            long d = player.getDuration();
+            dur = d == C.TIME_UNSET ? 0 : d;
+        }
+        resume.save(vod, lastPos, dur);
     }
 
     /** Leaves film mode (position saved); the caller decides what plays next. */
@@ -1541,6 +1915,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         ui.removeCallbacks(nextJob);
         hideTransport();
         subs.setVisibility(View.GONE);
+        stopVlcAndAttachExo();
         if (player != null) {
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                     .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
@@ -1581,9 +1956,23 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (vod == null || player == null) return;
-            long pos = player.getCurrentPosition(), dur = player.getDuration();
-            if (dur != C.TIME_UNSET && dur > 0) {
+            if (vod == null) return;
+            long pos, dur;
+            boolean playing;
+            if (isVlcActive()) {
+                pos = vlc.positionMs();
+                dur = vlc.durationMs();
+                playing = vlc.isPlaying();
+                if (pos > 0) lastPos = pos;
+            } else {
+                if (player == null) return;
+                pos = player.getCurrentPosition();
+                long d = player.getDuration();
+                dur = d == C.TIME_UNSET ? 0 : d;
+                playing = player.isPlaying();
+                if (player.getPlaybackState() != Player.STATE_IDLE) lastPos = pos;
+            }
+            if (dur > 0) {
                 seek.setMax((int) (dur / 1000));
                 tDur.setText(Vod.clock(dur));
             }
@@ -1591,16 +1980,22 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
                 seek.setProgress((int) (pos / 1000));
                 tTime.setText(Vod.clock(pos));
             }
-            if (player.getPlaybackState() != Player.STATE_IDLE) lastPos = pos;
-            if (++ticks % 20 == 0 && player.isPlaying()) saveVodPos();   // every ~10 s
+            if (++ticks % 20 == 0 && playing) saveVodPos();   // every ~10 s
             ui.postDelayed(this, 500);
         }
     };
 
     private void playPause() {
-        if (player == null || vod == null) return;
-        boolean play = !player.getPlayWhenReady();
-        player.setPlayWhenReady(play);
+        if (vod == null) return;
+        boolean play;
+        if (isVlcActive()) {
+            play = !vlc.getPlayWhenReady();
+            vlc.setPlayWhenReady(play);
+        } else {
+            if (player == null) return;
+            play = !player.getPlayWhenReady();
+            player.setPlayWhenReady(play);
+        }
         tPlay.setText(play ? "❚❚" : "►");
         if (play) showTransport(false);
         else {
@@ -1610,17 +2005,32 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     }
 
     private void seekBy(long d) {
-        if (player == null || vod == null) return;
-        long dur = player.getDuration();
-        long to = Math.max(0, player.getCurrentPosition() + d);
-        if (dur != C.TIME_UNSET && dur > 0) to = Math.min(to, dur - 1000);
-        player.seekTo(to);
+        if (vod == null) return;
+        long dur, cur;
+        if (isVlcActive()) {
+            dur = vlc.durationMs();
+            cur = vlc.positionMs();
+        } else {
+            if (player == null) return;
+            long pd = player.getDuration();
+            dur = pd == C.TIME_UNSET ? 0 : pd;
+            cur = player.getCurrentPosition();
+        }
+        long to = Math.max(0, cur + d);
+        if (dur > 0) to = Math.min(to, Math.max(0, dur - 1000));
+        if (isVlcActive()) vlc.seekTo(to);
+        else player.seekTo(to);
         long s = Math.abs(d) / 1000;
         osd((d > 0 ? "» +" : "« −") + (s >= 60 ? s / 60 + " min" : s + " s"), null, false);
         showTransport(false);
     }
 
     private void cycleTrack(int type) {
+        if (isVlcActive()) {
+            String label = type == C.TRACK_TYPE_TEXT ? vlc.cycleSubTrack() : vlc.cycleAudioTrack();
+            osd(label, null, false);
+            return;
+        }
         if (player == null) return;
         boolean text = type == C.TRACK_TYPE_TEXT;
         List<Tracks.Group> groups = new ArrayList<>();
@@ -1677,7 +2087,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private void buildTransport() {
         transport = new LinearLayout(this);
         transport.setOrientation(LinearLayout.VERTICAL);
-        transport.setBackgroundColor(Color.argb(170, 0, 0, 0));
+        transport.setBackgroundColor(Color.argb(185, 0, 0, 0));
         transport.setPadding(dp(10), dp(6), dp(10), dp(4));
         transport.setClickable(true);                 // taps on the bar don't reach the TV behind
         transport.setVisibility(View.GONE);
@@ -1688,8 +2098,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         transport.addView(tTitle);
         transport.addView(tSub);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        tStop = barButton("■", v -> exitVod());
+        tStop.setTextColor(Color.rgb(255, 110, 110));
         tPlay = barButton("❚❚", v -> playPause());
         tTime = barText(Color.rgb(220, 220, 220));
         tDur = barText(Color.rgb(220, 220, 220));
@@ -1707,26 +2117,30 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             }
             @Override public void onStopTrackingTouch(SeekBar s) {
                 seeking = false;
-                if (player != null) player.seekTo(s.getProgress() * 1000L);
+                if (isVlcActive()) vlc.seekTo(s.getProgress() * 1000L);
+                else if (player != null) player.seekTo(s.getProgress() * 1000L);
                 scheduleHideTransport();
             }
         });
         tAudio = barButton("♪", v -> { cycleTrack(C.TRACK_TYPE_AUDIO); scheduleHideTransport(); });
         tSubs = barButton("CC", v -> { cycleTrack(C.TRACK_TYPE_TEXT); scheduleHideTransport(); });
-        TextView tList = barButton("☰", v -> {
+        tList = barButton("☰", v -> {
             hideTransport();
             lib.setSource(libKey());
             if (xt == null || (vod != null && vod.isLocal())) lib.open(LibraryView.VIDEOS);
             else lib.reopen();
         });
-        row.addView(tPlay, new LinearLayout.LayoutParams(dp(46), dp(42)));
-        row.addView(tTime);
-        row.addView(seek, new LinearLayout.LayoutParams(0, dp(42), 1));
-        row.addView(tDur);
-        row.addView(tAudio, new LinearLayout.LayoutParams(dp(44), dp(42)));
-        row.addView(tSubs, new LinearLayout.LayoutParams(dp(44), dp(42)));
-        row.addView(tList, new LinearLayout.LayoutParams(dp(44), dp(42)));
-        transport.addView(row);
+
+        tSeekRow = new LinearLayout(this);
+        tSeekRow.setGravity(Gravity.CENTER_VERTICAL);
+        transport.addView(tSeekRow);
+
+        tBtnRow = new LinearLayout(this);
+        tBtnRow.setGravity(Gravity.CENTER_VERTICAL);
+        tBtnRow.setVisibility(View.GONE);
+        transport.addView(tBtnRow);
+
+        layoutTransport(false);
 
         subs = new TextView(this);
         subs.setTextColor(Color.WHITE);
@@ -1738,6 +2152,38 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         holeBox.addView(subs, sl);
         holeBox.addView(transport, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+    }
+
+    /** Switches transport bar between 2 compact rows (narrow portrait hole) and 1 row (wide/square). */
+    private void layoutTransport(boolean narrow) {
+        if (transportNarrow != null && transportNarrow == narrow) return;
+        transportNarrow = narrow;
+        tSeekRow.removeAllViews();
+        tBtnRow.removeAllViews();
+        if (narrow) {
+            transport.setPadding(dp(6), dp(3), dp(6), dp(2));
+            tSeekRow.addView(tTime);
+            tSeekRow.addView(seek, new LinearLayout.LayoutParams(0, dp(28), 1));
+            tSeekRow.addView(tDur);
+
+            tBtnRow.setVisibility(View.VISIBLE);
+            tBtnRow.addView(tStop, new LinearLayout.LayoutParams(0, dp(36), 1));
+            tBtnRow.addView(tPlay, new LinearLayout.LayoutParams(0, dp(36), 1));
+            tBtnRow.addView(tAudio, new LinearLayout.LayoutParams(0, dp(36), 1));
+            tBtnRow.addView(tSubs, new LinearLayout.LayoutParams(0, dp(36), 1));
+            tBtnRow.addView(tList, new LinearLayout.LayoutParams(0, dp(36), 1));
+        } else {
+            transport.setPadding(dp(10), dp(6), dp(10), dp(4));
+            tSeekRow.addView(tStop, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            tSeekRow.addView(tPlay, new LinearLayout.LayoutParams(dp(44), dp(42)));
+            tSeekRow.addView(tTime);
+            tSeekRow.addView(seek, new LinearLayout.LayoutParams(0, dp(42), 1));
+            tSeekRow.addView(tDur);
+            tSeekRow.addView(tAudio, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            tSeekRow.addView(tSubs, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            tSeekRow.addView(tList, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            tBtnRow.setVisibility(View.GONE);
+        }
     }
 
     private TextView barText(int color) {
@@ -1770,7 +2216,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     private void scheduleHideTransport() {
         ui.removeCallbacks(hideTransportR);
-        if (player != null && !player.getPlayWhenReady()) return;   // stays up while paused
+        boolean paused = isVlcActive() ? !vlc.getPlayWhenReady() : (player != null && !player.getPlayWhenReady());
+        if (paused) return;   // stays up while paused
         ui.postDelayed(hideTransportR, 4000);
     }
 
@@ -1871,6 +2318,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
                 t.setTypeface(Typeface.MONOSPACE);
                 t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
                 t.setSingleLine(true);
+                t.setEllipsize(TextUtils.TruncateAt.END);
                 t.setPadding(dp(8), dp(10), dp(8), dp(10));
             }
             if (cats.isEmpty() && !prefs.hasLogin()) {
