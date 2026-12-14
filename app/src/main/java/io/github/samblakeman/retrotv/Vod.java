@@ -74,6 +74,10 @@ final class Vod {
         String localUri, localKey;
         String fileUri;          // file:// form of a handed-over content:// URI, for "Continue watching"
 
+        // YouTube videos (resolved on demand via NewPipeExtractor)
+        String ytUrl, ytId;
+        boolean ytLive;
+
         static Playable local(String uri, String title, String folder, String key) {
             Playable p = new Playable(false, "", "", title, folder, "", "");
             p.localUri = uri;
@@ -81,13 +85,24 @@ final class Vod {
             return p;
         }
 
+        static Playable youtube(String id, String url, String title, String uploader, String thumb, boolean live) {
+            Playable p = new Playable(false, id, "", title, uploader, "", thumb);
+            p.ytUrl = url;
+            p.ytId = id;
+            p.ytLive = live;
+            return p;
+        }
+
         boolean isLocal() { return localUri != null; }
 
-        String kind() { return isLocal() ? "local" : episode ? "ep" : "film"; }
+        boolean isYouTube() { return ytUrl != null; }
 
-        String key() { return isLocal() ? "local:" + localKey : (episode ? "ep:" : "film:") + id; }
+        String kind() { return isYouTube() ? "yt" : isLocal() ? "local" : episode ? "ep" : "film"; }
+
+        String key() { return isYouTube() ? "yt:" + ytId : isLocal() ? "local:" + localKey : (episode ? "ep:" : "film:") + id; }
 
         String url(Xtream x) {
+            if (isYouTube()) return ytUrl;
             if (isLocal()) return localUri;
             return episode ? x.episodeUrl(id, ext) : x.movieUrl(id, ext);
         }
@@ -329,6 +344,7 @@ final class Vod {
         boolean watched(String key) { return sp.getBoolean("w:" + key, false); }
 
         void save(Playable p, long pos, long dur) {
+            if (p.ytLive) return;
             if (dur > 0 && pos > dur * 0.92) {        // near the end: count it as watched
                 sp.edit().remove("r:" + p.key()).putBoolean("w:" + p.key(), true).apply();
                 return;
@@ -337,6 +353,7 @@ final class Vod {
             try {
                 JSONObject o = new JSONObject()
                         .put("kind", p.kind()).put("uri", p.fileUri != null ? p.fileUri : p.localUri).put("lkey", p.localKey)
+                        .put("ytUrl", p.ytUrl).put("ytId", p.ytId).put("ytLive", p.ytLive)
                         .put("ep", p.episode).put("id", p.id).put("ext", p.ext).put("title", p.title)
                         .put("sub", p.sub).put("show", p.showId).put("img", p.image)
                         .put("pos", pos).put("dur", dur).put("t", System.currentTimeMillis());
@@ -351,7 +368,7 @@ final class Vod {
 
         void forget(Playable p) { sp.edit().remove("r:" + p.key()).apply(); }
 
-        /** Unfinished items of one kind ("film", "ep" or "local"), most recent first. */
+        /** Unfinished items of one kind ("film", "ep", "local" or "yt"), most recent first. */
         List<Playable> recent(String kind) {
             List<JSONObject> l = new ArrayList<>();
             for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
@@ -368,6 +385,11 @@ final class Vod {
             for (JSONObject o : l) {
                 if (kind.equals("local")) {
                     out.add(Playable.local(o.optString("uri"), o.optString("title"), o.optString("sub"), o.optString("lkey")));
+                } else if (kind.equals("yt")) {
+                    String ytUrl = o.optString("ytUrl");
+                    if (ytUrl.isEmpty()) continue;
+                    out.add(Playable.youtube(o.optString("ytId"), ytUrl, o.optString("title"),
+                            o.optString("sub"), o.optString("img"), o.optBoolean("ytLive")));
                 } else {
                     out.add(new Playable(o.optBoolean("ep"), o.optString("id"), o.optString("ext"),
                             o.optString("title"), o.optString("sub"), o.optString("show"), o.optString("img")));

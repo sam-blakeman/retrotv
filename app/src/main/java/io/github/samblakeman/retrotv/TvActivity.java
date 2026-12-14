@@ -52,6 +52,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MergingMediaSource;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -68,6 +70,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private static final String FAV = "__fav", ALL = "__all";
     private static final int REQ_MEDIA = 101, REQ_TREE = 102;
     private static final String[] MENU_NO_IPTV = {
+            "▸  YouTube (Search & Play)",
             "▸  My Videos (local files)",
             "▸  RETROTEXT (News · Weather)",
             "▸  IPTV Login & Settings",
@@ -76,6 +79,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService ytIo = Executors.newSingleThreadExecutor();
+    private int ytGen;
 
     private Prefs prefs;
     private boolean debuggable;
@@ -89,7 +94,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private TextView osdCh, osdInfo;
     private LinearLayout panel, panelModes, panelActions, panelHead;
     private TextView catTitle, catPrev, catNext;
-    private TextView btnTv, btnFilms, btnShows, btnMine, btnFind, btnGear, btnGuide, btnText, btnReload;
+    private TextView btnTv, btnFilms, btnShows, btnMine, btnYt, btnFind, btnGear, btnGuide, btnText, btnReload;
     private Boolean panelNarrow;
     private int cutoutTop, cutoutLeft, cutoutRight;
     private ListView list;
@@ -222,6 +227,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     @Override
     protected void onStop() {
+        ytGen++;
         saveVodPos();
         ui.removeCallbacksAndMessages(null);
         if (vlc != null) vlc.stop();
@@ -236,6 +242,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     @Override
     protected void onDestroy() {
         io.shutdownNow();
+        ytIo.shutdownNow();
         epg.shutdown();
         if (teletext != null) teletext.shutdown();
         if (lib != null) lib.shutdown();
@@ -267,7 +274,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private void showWelcome() {
         renderer.setHasVideo(false);
         renderer.setStatic(0.45f);
-        osd("RETRO TV", "TAP FOR MENU · VIDEOS · TELETEXT · SETTINGS", true);
+        osd("RETRO TV", "TAP FOR MENU · YOUTUBE · VIDEOS · TELETEXT", true);
     }
 
     // ---------------------------------------------------------------- UI
@@ -419,6 +426,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         btnShows = headButton("SHOWS", v -> openLibrary(LibraryView.SHOWS));
         btnFind = headButton("FIND", v -> openLibrary(LibraryView.SEARCH));
         btnMine = headButton("VIDEOS", v -> openLibrary(LibraryView.VIDEOS));
+        btnYt = headButton("YT", v -> openLibrary(LibraryView.YOUTUBE));
         btnGear = headButton("⚙", v -> {
             hidePanel();
             startActivity(new Intent(this, SetupActivity.class));
@@ -435,7 +443,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         btnGuide = headButton("▦", v -> openGuide());
         btnText = headButton("TXT", v -> openTeletext());
         btnText.setTextColor(Color.rgb(255, 230, 60));
-        for (TextView t : new TextView[]{btnFilms, btnShows, btnMine, btnFind, btnGear}) {
+        for (TextView t : new TextView[]{btnFilms, btnShows, btnMine, btnYt, btnFind, btnGear}) {
             t.setTextColor(Color.WHITE);
         }
         panel.addView(panelModes);
@@ -495,15 +503,16 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         panelActions.removeAllViews();
         panelHead.removeAllViews();
         if (narrow) {
-            for (TextView t : new TextView[]{btnTv, btnFilms, btnShows, btnMine, btnFind}) {
-                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            for (TextView t : new TextView[]{btnTv, btnFilms, btnShows, btnMine, btnYt, btnFind}) {
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 t.setPadding(dp(2), 0, dp(2), 0);
             }
-            panelModes.addView(btnTv, new LinearLayout.LayoutParams(0, dp(44), 0.72f));
-            panelModes.addView(btnFilms, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
-            panelModes.addView(btnShows, new LinearLayout.LayoutParams(0, dp(44), 1.05f));
-            panelModes.addView(btnMine, new LinearLayout.LayoutParams(0, dp(44), 1.18f));
-            panelModes.addView(btnFind, new LinearLayout.LayoutParams(0, dp(44), 0.95f));
+            panelModes.addView(btnTv, new LinearLayout.LayoutParams(0, dp(44), 0.65f));
+            panelModes.addView(btnFilms, new LinearLayout.LayoutParams(0, dp(44), 0.95f));
+            panelModes.addView(btnShows, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
+            panelModes.addView(btnMine, new LinearLayout.LayoutParams(0, dp(44), 1.1f));
+            panelModes.addView(btnYt, new LinearLayout.LayoutParams(0, dp(44), 0.65f));
+            panelModes.addView(btnFind, new LinearLayout.LayoutParams(0, dp(44), 0.9f));
 
             btnGuide.setText("▦ GUIDE");
             btnGuide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -522,16 +531,17 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             panelHead.addView(catTitle, new LinearLayout.LayoutParams(0, dp(46), 1));
             panelHead.addView(catNext, new LinearLayout.LayoutParams(dp(46), dp(46)));
         } else {
-            for (TextView t : new TextView[]{btnTv, btnFilms, btnShows, btnMine, btnFind, btnGear}) {
-                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            for (TextView t : new TextView[]{btnTv, btnFilms, btnShows, btnMine, btnYt, btnFind, btnGear}) {
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
                 t.setPadding(dp(2), 0, dp(2), 0);
             }
-            panelModes.addView(btnTv, new LinearLayout.LayoutParams(0, dp(44), 0.7f));
-            panelModes.addView(btnFilms, new LinearLayout.LayoutParams(0, dp(44), 1.2f));
-            panelModes.addView(btnShows, new LinearLayout.LayoutParams(0, dp(44), 1.2f));
-            panelModes.addView(btnMine, new LinearLayout.LayoutParams(0, dp(44), 1.35f));
-            panelModes.addView(btnFind, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
-            panelModes.addView(btnGear, new LinearLayout.LayoutParams(0, dp(44), 0.6f));
+            panelModes.addView(btnTv, new LinearLayout.LayoutParams(0, dp(44), 0.65f));
+            panelModes.addView(btnFilms, new LinearLayout.LayoutParams(0, dp(44), 1.1f));
+            panelModes.addView(btnShows, new LinearLayout.LayoutParams(0, dp(44), 1.1f));
+            panelModes.addView(btnMine, new LinearLayout.LayoutParams(0, dp(44), 1.25f));
+            panelModes.addView(btnYt, new LinearLayout.LayoutParams(0, dp(44), 0.65f));
+            panelModes.addView(btnFind, new LinearLayout.LayoutParams(0, dp(44), 0.95f));
+            panelModes.addView(btnGear, new LinearLayout.LayoutParams(0, dp(44), 0.55f));
 
             panelActions.setVisibility(View.GONE);
 
@@ -552,10 +562,11 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     private void handleNoIptvMenu(int pos) {
         switch (pos) {
-            case 0: openLibrary(LibraryView.VIDEOS); break;
-            case 1: openTeletext(); break;
-            case 2: hidePanel(); startActivity(new Intent(this, SetupActivity.class)); break;
-            case 3: hidePanel(); toggleBezel(); break;
+            case 0: openLibrary(LibraryView.YOUTUBE); break;
+            case 1: openLibrary(LibraryView.VIDEOS); break;
+            case 2: openTeletext(); break;
+            case 3: hidePanel(); startActivity(new Intent(this, SetupActivity.class)); break;
+            case 4: hidePanel(); toggleBezel(); break;
         }
     }
 
@@ -1040,8 +1051,10 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
                 if (v.width > 0 && v.height > 0) {
                     float ar = v.width * v.pixelWidthHeightRatio / v.height;
                     renderer.setSourceAspect(ar);
-                    // local videos: 4:3 material gets the classic CRT, widescreen gets the wide TV
-                    if (vod != null && vod.isLocal() && bezelAuto) useBezel(ar < 1.55f ? "tvcrt" : "tvwide");
+                    // local & YouTube videos: 4:3 material gets the classic CRT, widescreen gets the wide TV
+                    if (vod != null && (vod.isLocal() || vod.isYouTube()) && bezelAuto) {
+                        useBezel(ar < 1.55f ? "tvcrt" : "tvwide");
+                    }
                 }
             }
 
@@ -1149,6 +1162,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     }
 
     private void play(Xtream.Channel c) {
+        ytGen++;
         if (vod != null) endVod();
         stopVlcAndAttachExo();
         boolean wantSoft = prefs.softAvcLive();
@@ -1164,6 +1178,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     }
 
     private void playUrl(String url) {
+        ytGen++;
         stopVlcAndAttachExo();
         current = new Xtream.Channel("test", "0", "TEST STREAM", "");
         startStream(url);
@@ -1581,7 +1596,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private long lastPos;
 
     private void openLibrary(int tab) {
-        if (xt == null && tab != LibraryView.VIDEOS && tab != LibraryView.SEARCH) {
+        if (xt == null && tab != LibraryView.VIDEOS && tab != LibraryView.SEARCH && tab != LibraryView.YOUTUBE) {
             Toast.makeText(this, prefs.hasLogin() ? "Still connecting – try again in a moment"
                     : "Add an IPTV account in Settings (⚙) for Films & Shows", Toast.LENGTH_SHORT).show();
             return;
@@ -1791,20 +1806,21 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     // ---------------------------------------------------------------- films & shows: playback
 
     private void playVod(Vod.Playable p, long startMs, boolean again) {
-        if (player == null || (xt == null && !p.isLocal())) return;
+        if (player == null || (xt == null && !p.isLocal() && !p.isYouTube())) return;
         if (ttView.isOpen()) ttView.close();
         if (vod != null && vod != p) saveVodPos();
-        if (vod != null && vod.isLocal() && !p.isLocal()) restoreBezel();
+        if (vod != null && (vod.isLocal() || vod.isYouTube()) && !(p.isLocal() || p.isYouTube())) restoreBezel();
         boolean wasLive = liveOn;
         liveOn = false;
         vod = p;
         vodFailed = false;
+        ytGen++;
         if (!again) {
             triedAlt = false;
             triedVlc = false;
         }
         tech = "";
-        lastPos = Math.max(0, startMs);
+        lastPos = p.ytLive ? 0 : Math.max(0, startMs);
         ui.removeCallbacks(retry);
         ui.removeCallbacks(nextJob);
         if (epgJob != null) ui.removeCallbacks(epgJob);
@@ -1815,12 +1831,17 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         tSub.setVisibility(p.sub.isEmpty() ? View.GONE : View.VISIBLE);
         tPlay.setText("❚❚");
         seek.setProgress(0);
-        tTime.setText(Vod.clock(lastPos));
-        tDur.setText("--:--");
+        tTime.setText(p.ytLive ? "LIVE" : Vod.clock(lastPos));
+        tDur.setText(p.ytLive ? "LIVE" : "--:--");
         osd(null, null, false);
         showTransport(false);
         ui.removeCallbacks(tick);
         ui.post(tick);
+
+        if (p.isYouTube()) {
+            playVodYouTube(p, lastPos);
+            return;
+        }
 
         if (VlcFallback.preferFor(p)) {
             triedVlc = true;
@@ -1837,6 +1858,108 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         player.prepare();
         player.setPlayWhenReady(true);
         diag("vod " + p.key() + " from " + Vod.clock(lastPos));
+    }
+
+    private void playVodYouTube(Vod.Playable p, long startMs) {
+        stopVlcAndAttachExo();
+        if (player != null) {
+            player.stop();
+            player.clearMediaItems();
+        }
+        preferSoftwareAvc = false;
+        renderer.setHasVideo(false);
+        renderer.setStatic(0.9f);
+        osd("YOUTUBE", "LOADING STREAM…\n" + p.title, true);
+        final int gen = ytGen;
+        diag("yt resolve " + p.ytId);
+        ytIo.execute(() -> {
+            try {
+                YouTube.Resolved res = YouTube.resolve(p.ytUrl);
+                ui.post(() -> {
+                    if (gen != ytGen || vod != p || player == null) return;
+                    p.ytLive = res.live;
+                    if (!res.title.isEmpty()) tTitle.setText(res.title);
+                    if (!res.uploader.isEmpty()) {
+                        tSub.setText(res.uploader);
+                        tSub.setVisibility(View.VISIBLE);
+                    }
+                    MediaSource src = buildYouTubeSource(res);
+                    if (src == null) {
+                        vodFailed = true;
+                        renderer.setStatic(0.9f);
+                        osd("YOUTUBE ERROR", "No playable stream\nTAP TO TRY AGAIN · BACK FOR THE LIST", true);
+                        return;
+                    }
+                    if (res.live) {
+                        player.setMediaSource(src);
+                    } else {
+                        player.setMediaSource(src, startMs);
+                    }
+                    player.prepare();
+                    player.setPlayWhenReady(true);
+                    String head = "YOUTUBE" + (res.quality.isEmpty() ? "" : " · " + res.quality);
+                    String info = (res.title.isEmpty() ? p.title : res.title)
+                            + (res.uploader.isEmpty() ? "" : "\n" + res.uploader);
+                    osd(head, info, false);
+                    diag("yt play " + p.ytId + " " + res.quality + (res.audioUrl != null ? " (merged)" : ""));
+                });
+            } catch (Exception e) {
+                String msg = e.getMessage();
+                if (msg == null || msg.trim().isEmpty()) msg = e.getClass().getSimpleName();
+                final String err = msg;
+                ui.post(() -> {
+                    if (gen != ytGen || vod != p) return;
+                    vodFailed = true;
+                    renderer.setStatic(0.9f);
+                    osd("YOUTUBE ERROR", err + "\nTAP TO TRY AGAIN · BACK FOR THE LIST", true);
+                    diag("yt error " + p.ytId + ": " + err);
+                });
+            }
+        });
+    }
+
+    private MediaSource buildYouTubeSource(YouTube.Resolved res) {
+        DefaultHttpDataSource.Factory ytHttp = new DefaultHttpDataSource.Factory()
+                .setUserAgent(YouTube.UA)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(20000);
+        DefaultMediaSourceFactory msf = new DefaultMediaSourceFactory(ytHttp);
+
+        List<MediaItem.SubtitleConfiguration> subCfgs = new ArrayList<>();
+        for (YouTube.Subtitle s : res.subtitles) {
+            subCfgs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url))
+                    .setMimeType(s.mime)
+                    .setLanguage(s.lang.isEmpty() ? null : s.lang)
+                    .setLabel(s.label)
+                    .setSelectionFlags(0)
+                    .build());
+        }
+
+        if (res.live) {
+            String url = res.hlsUrl != null ? res.hlsUrl : res.dashUrl;
+            if (url == null) return null;
+            MediaItem.Builder b = new MediaItem.Builder().setUri(url);
+            if (res.hlsUrl != null) b.setMimeType(MimeTypes.APPLICATION_M3U8);
+            else b.setMimeType(MimeTypes.APPLICATION_MPD);
+            return msf.createMediaSource(b.build());
+        }
+
+        if (res.videoUrl != null && res.audioUrl != null) {
+            MediaItem.Builder vb = new MediaItem.Builder().setUri(res.videoUrl);
+            if (!subCfgs.isEmpty()) vb.setSubtitleConfigurations(subCfgs);
+            MediaSource vSrc = msf.createMediaSource(vb.build());
+            MediaSource aSrc = msf.createMediaSource(MediaItem.fromUri(res.audioUrl));
+            return new MergingMediaSource(vSrc, aSrc);
+        }
+
+        String url = res.videoUrl != null ? res.videoUrl : (res.hlsUrl != null ? res.hlsUrl : res.dashUrl);
+        if (url == null) return null;
+        MediaItem.Builder b = new MediaItem.Builder().setUri(url);
+        if (res.videoUrl == null && res.hlsUrl != null) b.setMimeType(MimeTypes.APPLICATION_M3U8);
+        else if (res.videoUrl == null && res.dashUrl != null) b.setMimeType(MimeTypes.APPLICATION_MPD);
+        if (!subCfgs.isEmpty()) b.setSubtitleConfigurations(subCfgs);
+        return msf.createMediaSource(b.build());
     }
 
     private void playVodVlc(Vod.Playable p, long startMs) {
@@ -1912,8 +2035,9 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     /** Leaves film mode (position saved); the caller decides what plays next. */
     private void endVod() {
+        ytGen++;
         saveVodPos();
-        if (vod != null && vod.isLocal()) restoreBezel();
+        if (vod != null && (vod.isLocal() || vod.isYouTube())) restoreBezel();
         vod = null;
         vodFailed = false;
         ui.removeCallbacks(tick);
@@ -1977,15 +2101,24 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
                 playing = player.isPlaying();
                 if (player.getPlaybackState() != Player.STATE_IDLE) lastPos = pos;
             }
-            if (dur > 0) {
-                seek.setMax((int) (dur / 1000));
-                tDur.setText(Vod.clock(dur));
+            if (vod.ytLive) {
+                seek.setEnabled(false);
+                seek.setMax(1);
+                seek.setProgress(1);
+                tTime.setText("LIVE");
+                tDur.setText("LIVE");
+            } else {
+                seek.setEnabled(true);
+                if (dur > 0) {
+                    seek.setMax((int) (dur / 1000));
+                    tDur.setText(Vod.clock(dur));
+                }
+                if (!seeking) {
+                    seek.setProgress((int) (pos / 1000));
+                    tTime.setText(Vod.clock(pos));
+                }
+                if (++ticks % 20 == 0 && playing) saveVodPos();   // every ~10 s
             }
-            if (!seeking) {
-                seek.setProgress((int) (pos / 1000));
-                tTime.setText(Vod.clock(pos));
-            }
-            if (++ticks % 20 == 0 && playing) saveVodPos();   // every ~10 s
             ui.postDelayed(this, 500);
         }
     };
@@ -2010,7 +2143,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     }
 
     private void seekBy(long d) {
-        if (vod == null) return;
+        if (vod == null || vod.ytLive) return;
         long dur, cur;
         if (isVlcActive()) {
             dur = vlc.durationMs();
@@ -2132,7 +2265,8 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         tList = barButton("☰", v -> {
             hideTransport();
             lib.setSource(libKey());
-            if (xt == null || (vod != null && vod.isLocal())) lib.open(LibraryView.VIDEOS);
+            if (vod != null && vod.isYouTube()) lib.reopen();
+            else if (xt == null || (vod != null && vod.isLocal())) lib.open(LibraryView.VIDEOS);
             else lib.reopen();
         });
 
@@ -2328,7 +2462,10 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             }
             if (cats.isEmpty() && !prefs.hasLogin()) {
                 t.setText(MENU_NO_IPTV[i]);
-                t.setTextColor(i == 0 ? GREEN : i == 1 ? Color.rgb(255, 230, 60) : Color.rgb(220, 220, 220));
+                t.setTextColor(i == 0 ? Color.rgb(255, 110, 110)
+                        : i == 1 ? GREEN
+                        : i == 2 ? Color.rgb(255, 230, 60)
+                        : Color.rgb(220, 220, 220));
                 return t;
             }
             Xtream.Channel c = curList.get(i);
