@@ -2,9 +2,9 @@
 
 A lightweight, retro-styled Android video and IPTV player wrapped in **procedurally generated CRT & pocket TV bezels**, a real-time **OpenGL ES 2 CRT shader**, and **RETROTEXT** — a live 40×25 Ceefax-inspired teletext service rendered right onto the curved glass tube.
 
-- **Zero ads, zero analytics, zero bloat** — pure Java + Media3 ExoPlayer.
-- **Works out of the box without an IPTV account** — watch your own local videos and browse live Teletext immediately, or optionally connect your own Xtream Codes server.
-- **Adaptive layouts for phones, tablets, and foldables** — automatically switches between a 1980s/90s **Pocket TV** in portrait (with working tactile tuning/volume wheels & membrane buttons), a **square TV** on foldable inner screens, and a **landscape wood-grain CRT / widescreen flat CRT**.
+- **Zero ads, zero analytics, zero bloat** — pure Java + Media3 ExoPlayer (with LibVLC fallback for legacy local formats).
+- **Works out of the box without an IPTV account** — search and watch **YouTube** inside the TV bezels, play your own local videos, and browse live Teletext immediately, or optionally connect your own Xtream Codes server.
+- **Adaptive layouts for phones, tablets, and foldables** — automatically switches between a 1980s/90s **Pocket TV** on portrait phones (with working tactile tuning/volume wheels & membrane buttons), full-width **square/landscape TV bezels** on tablets and foldables, and a **landscape wood-grain CRT / widescreen flat CRT**.
 
 > **Disclaimer:** Retro TV includes **no TV channels, playlists, or media content**. You supply your own local video files or legal IPTV provider credentials.
 
@@ -40,12 +40,19 @@ A lightweight, retro-styled Android video and IPTV player wrapped in **procedura
 - **Live Weather** (pages `400`–`403`) powered by Open-Meteo, including a **block-graphics UK weather map** and a 7-day forecast for your chosen town (set in Settings).
 - **TV Now & Next** (pages `600`+) built from your favourite IPTV channels, with one-tap **Red button → Watch**.
 
+### YouTube (Inside the Bezels)
+- Search and watch **YouTube** videos and live streams straight through the real-time **OpenGL CRT shader & TV bezels** — no login, no API key, and no ads (powered by [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)).
+- Dedicated **YT** tab with recent searches, paginated results, Continue Watching resume points, and **long-press** for video details & related videos.
+- Integrated into **universal Search (`FIND`)** alongside TV channels, films, shows, and local videos.
+- Automatically picks the 4:3 wood-grain CRT or 16:9 widescreen bezel based on video aspect ratio, with captions (`CC`) and full seek/transport controls.
+
 ### Local Videos
-- Browse device video folders via Android MediaStore (`READ_MEDIA_VIDEO`), or tap **+ Add a folder** to pick any folder on internal storage or SD card (including folders containing `.nomedia` files).
+- Browse device video folders as a hierarchical folder tree via Android MediaStore (`READ_MEDIA_VIDEO`), or tap **+ Add a folder** to pick any folder on internal storage or SD card (including folders containing `.nomedia` files).
+- Built-in **LibVLC fallback engine** for legacy local containers & codecs (XviD/DivX AVI, MPEG-2, WMV, etc.) that ExoPlayer can't decode natively.
 - Auto-selects the 4:3 CRT or 16:9 TV bezel based on video aspect ratio, remembers resume positions, auto-plays the next file in the folder, and supports `"Open with Retro TV"` (`ACTION_VIEW`) from file managers and frontends like ES-DE.
 
 ### Optional Xtream Codes IPTV, EPG & VOD
-- Live TV categories, favourites, MPEG-TS with automatic HLS fallback, and built-in **FFmpeg software audio decoding** (MP2, AC-3, E-AC-3, DTS) via Jellyfin's Media3 decoder.
+- Live TV categories, **category hide/show filtering** (Live TV, Films, and Shows), favourites, MPEG-TS with automatic HLS fallback, and built-in **FFmpeg software audio decoding** (MP2, AC-3, E-AC-3, DTS) via Jellyfin's Media3 decoder.
 - Optional **Software H.264 decoder** toggle in Settings for devices whose hardware decoder struggles with interlaced DVB broadcast streams.
 - **24-hour Teletext-style TV Guide** with lazy, rate-limited EPG loading so providers don't throttle your account.
 - **Films, Shows & Universal Search** with disk caching, posters, season/episode tracking, audio/subtitle track switching, resume points, and next-episode auto-play.
@@ -113,5 +120,7 @@ See [`tools/README.md`](tools/README.md) for instructions on running `tools/make
 - **Third-party libraries & data:**
   - [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) (Apache 2.0)
   - [Jellyfin Media3 FFmpeg Decoder](https://github.com/jellyfin/jellyfin-androidx-media) (GPL-3.0)
+  - [LibVLC Android](https://code.videolan.org/videolan/vlc-android) (LGPL-2.1 / GPL)
+  - [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (GPL-3.0)
   - Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0)
   - News headlines from BBC News public RSS feeds
