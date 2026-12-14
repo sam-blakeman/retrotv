@@ -66,9 +66,9 @@ final class LibraryView extends LinearLayout {
         void libRemoveFolder(String treeUri);
     }
 
-    static final int FILMS = 0, SHOWS = 1, SEARCH = 2, VIDEOS = 3;
-    private static final int[] TAB_IDS = {-1, FILMS, SHOWS, VIDEOS, SEARCH};
-    private static final int[] CYCLE = {FILMS, SHOWS, VIDEOS, SEARCH};
+    static final int FILMS = 0, SHOWS = 1, SEARCH = 2, VIDEOS = 3, YOUTUBE = 4;
+    private static final int[] TAB_IDS = {-1, FILMS, SHOWS, VIDEOS, YOUTUBE, SEARCH};
+    private static final int[] CYCLE = {FILMS, SHOWS, VIDEOS, YOUTUBE, SEARCH};
 
     private static final int BG = Color.argb(245, 4, 4, 10);
     private static final int BAR = Color.rgb(0, 0, 170);
@@ -84,14 +84,33 @@ final class LibraryView extends LinearLayout {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService catIo = Executors.newSingleThreadExecutor();
     private final ExecutorService infoIo = Executors.newSingleThreadExecutor();
-    private final TextView[] tabs = new TextView[5];
+    private final ExecutorService ytIo = Executors.newSingleThreadExecutor();
+    private final TextView[] tabs = new TextView[6];
     private final TextView crumb;
     private final EditText searchBox;
+    private final LinearLayout ytBar;
+    private final EditText ytSearchBox;
     private final FrameLayout content;
     private final List<List<Screen>> stacks = new ArrayList<>();
     private final Map<String, JSONObject> info = new HashMap<>();
+    private final Map<String, YouTube.Resolved> ytDetailCache = new HashMap<>();
     private int tab = FILMS;
     private String key = "";
+
+    // YouTube tab state
+    private String ytQuery = "";
+    private final List<YouTube.Video> ytResults = new ArrayList<>();
+    private org.schabi.newpipe.extractor.Page ytNextPage;
+    private boolean ytLoading, ytLoadingMore;
+    private String ytError;
+    private int ytReqSeq;
+
+    // YouTube results inside universal SEARCH tab
+    private String uniYtQuery = "";
+    private List<YouTube.Video> uniYtResults;
+    private boolean uniYtLoading;
+    private String uniYtError;
+    private int uniYtSeq;
 
     private Vod.Lib films, shows;
     private boolean filmsLoading, showsLoading;
@@ -113,17 +132,17 @@ final class LibraryView extends LinearLayout {
         setOrientation(VERTICAL);
         setBackgroundColor(BG);
         setClickable(true);                    // don't let touches fall through to the TV
-        for (int i = 0; i < 4; i++) stacks.add(new ArrayList<>());
+        for (int i = 0; i < 5; i++) stacks.add(new ArrayList<>());
 
         LinearLayout bar = new LinearLayout(c);
         bar.setBackgroundColor(BAR);
-        String[] names = {"TV", "FILMS", "SHOWS", "VIDEOS", "SEARCH"};
-        float[] weights = {0.72f, 1.0f, 1.05f, 1.18f, 1.15f};
-        for (int i = 0; i < 5; i++) {
+        String[] names = {"TV", "FILMS", "SHOWS", "VIDEOS", "YT", "FIND"};
+        float[] weights = {0.65f, 0.95f, 1.0f, 1.1f, 0.65f, 0.9f};
+        for (int i = 0; i < 6; i++) {
             final int t = TAB_IDS[i];          // -1 = back to TV
             tabs[i] = button(names[i], v -> { if (t < 0) host.libTv(); else selectTab(t); });
-            tabs[i].setPadding(dp(4), 0, dp(4), 0);
-            tabs[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            tabs[i].setPadding(dp(2), 0, dp(2), 0);
+            tabs[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             bar.addView(tabs[i], new LayoutParams(0, dp(46), weights[i]));
         }
         addView(bar, new LayoutParams(-1, -2));
@@ -151,7 +170,7 @@ final class LibraryView extends LinearLayout {
         searchBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         searchBox.setTextColor(YELLOW);
         searchBox.setHintTextColor(GREY);
-        searchBox.setHint("Type a channel, film, show or video…");
+        searchBox.setHint("Search TV, films, shows, videos, YouTube…");
         searchBox.setSingleLine(true);
         searchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         searchBox.setBackgroundColor(Color.rgb(20, 20, 30));
@@ -163,10 +182,58 @@ final class LibraryView extends LinearLayout {
             @Override public void afterTextChanged(Editable s) {
                 ui.removeCallbacks(searchJob);
                 ui.postDelayed(searchJob, 250);
+                ui.removeCallbacks(uniYtJob);
+                ui.postDelayed(uniYtJob, 700);
             }
         });
-        searchBox.setOnEditorActionListener((v, id, e) -> { hideKeyboard(); return true; });
+        searchBox.setOnEditorActionListener((v, id, e) -> {
+            hideKeyboard();
+            ui.removeCallbacks(uniYtJob);
+            triggerUniYouTubeSearch(searchBox.getText().toString(), false);
+            return true;
+        });
         addView(searchBox, new LayoutParams(-1, -2));
+
+        ytBar = new LinearLayout(c);
+        ytBar.setOrientation(HORIZONTAL);
+        ytBar.setGravity(Gravity.CENTER_VERTICAL);
+        ytBar.setBackgroundColor(Color.rgb(20, 20, 30));
+        ytBar.setVisibility(GONE);
+
+        ytSearchBox = new EditText(c);
+        ytSearchBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        ytSearchBox.setTextColor(YELLOW);
+        ytSearchBox.setHintTextColor(GREY);
+        ytSearchBox.setHint("Search YouTube…");
+        ytSearchBox.setSingleLine(true);
+        ytSearchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        ytSearchBox.setBackgroundColor(Color.TRANSPARENT);
+        ytSearchBox.setPadding(dp(12), dp(10), dp(8), dp(10));
+        ytSearchBox.setOnEditorActionListener((v, id, e) -> {
+            runYouTubeSearch(ytSearchBox.getText().toString());
+            return true;
+        });
+        ytSearchBox.setOnKeyListener((v, keyCode, ev) -> {
+            if (keyCode == KeyEvent.KEYCODE_ENTER && ev.getAction() == KeyEvent.ACTION_UP) {
+                runYouTubeSearch(ytSearchBox.getText().toString());
+                return true;
+            }
+            return false;
+        });
+        ytBar.addView(ytSearchBox, new LayoutParams(0, -2, 1));
+
+        TextView ytClear = button("✕", v -> {
+            ytSearchBox.setText("");
+            runYouTubeSearch("");
+        });
+        ytClear.setPadding(dp(10), 0, dp(10), 0);
+        ytBar.addView(ytClear, new LayoutParams(dp(44), dp(44)));
+
+        TextView ytGo = button("GO", v -> runYouTubeSearch(ytSearchBox.getText().toString()));
+        ytGo.setPadding(dp(10), 0, dp(10), 0);
+        ytBar.addView(ytGo, new LayoutParams(dp(56), dp(44)));
+
+        addView(ytBar, new LayoutParams(-1, -2));
 
         content = new FrameLayout(c);
         addView(content, new LayoutParams(-1, 0, 1));
@@ -176,9 +243,18 @@ final class LibraryView extends LinearLayout {
         if (tab == SEARCH && stacks.get(SEARCH).size() <= 1) render();
     };
 
+    private final Runnable uniYtJob = this::runUniYtJob;
+
+    private void runUniYtJob() {
+        if (tab == SEARCH && stacks.get(SEARCH).size() <= 1) {
+            triggerUniYouTubeSearch(searchBox.getText().toString(), false);
+        }
+    }
+
     void shutdown() {
         catIo.shutdownNow();
         infoIo.shutdownNow();
+        ytIo.shutdownNow();
     }
 
     // ---------------------------------------------------------------- navigation
@@ -191,7 +267,7 @@ final class LibraryView extends LinearLayout {
         filmsError = showsError = null;
         info.clear();
         for (int i = 0; i < stacks.size(); i++) {
-            if (i != VIDEOS) stacks.get(i).clear();
+            if (i != VIDEOS && i != YOUTUBE) stacks.get(i).clear();
         }
     }
 
@@ -200,12 +276,12 @@ final class LibraryView extends LinearLayout {
         selectTab(t);
     }
 
-    private void focusSearch() {
-        searchBox.requestFocus();
-        searchBox.selectAll();
+    private void focusBox(EditText box) {
+        box.requestFocus();
+        box.selectAll();
         ui.postDelayed(() -> {
             InputMethodManager im = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (im != null) im.showSoftInput(searchBox, InputMethodManager.SHOW_IMPLICIT);
+            if (im != null) im.showSoftInput(box, InputMethodManager.SHOW_IMPLICIT);
         }, 150);
     }
 
@@ -228,10 +304,14 @@ final class LibraryView extends LinearLayout {
     private void selectTab(int t) {
         saveScroll();
         tab = t;
-        for (int i = 1; i < 5; i++) tabs[i].setSelected(TAB_IDS[i] == t);
-        if (t != SEARCH) hideKeyboard();
+        for (int i = 1; i < tabs.length; i++) tabs[i].setSelected(TAB_IDS[i] == t);
+        if (t != SEARCH && t != YOUTUBE) hideKeyboard();
         render();
-        if (t == SEARCH && stacks.get(SEARCH).size() <= 1) focusSearch();
+        if (t == SEARCH && stacks.get(SEARCH).size() <= 1) focusBox(searchBox);
+        else if (t == YOUTUBE && stacks.get(YOUTUBE).size() <= 1 && ytQuery.isEmpty()
+                && host.libPrefs().ytHistory().isEmpty() && host.libResume().recent("yt").isEmpty()) {
+            focusBox(ytSearchBox);
+        }
     }
 
     /** Back one level; at the top, back to the TV. */
@@ -248,8 +328,8 @@ final class LibraryView extends LinearLayout {
 
     boolean onKey(int code) {
         switch (code) {
-            case KeyEvent.KEYCODE_BUTTON_L1: selectTab(CYCLE[(cycleIdx() + 3) % 4]); return true;
-            case KeyEvent.KEYCODE_BUTTON_R1: selectTab(CYCLE[(cycleIdx() + 1) % 4]); return true;
+            case KeyEvent.KEYCODE_BUTTON_L1: selectTab(CYCLE[(cycleIdx() + CYCLE.length - 1) % CYCLE.length]); return true;
+            case KeyEvent.KEYCODE_BUTTON_R1: selectTab(CYCLE[(cycleIdx() + 1) % CYCLE.length]); return true;
             case KeyEvent.KEYCODE_BUTTON_B: return back();
         }
         return false;
@@ -270,7 +350,7 @@ final class LibraryView extends LinearLayout {
     private Screen top() {
         List<Screen> s = stacks.get(tab);
         if (s.isEmpty()) s.add(tab == FILMS ? filmsRoot() : tab == SHOWS ? showsRoot()
-                : tab == VIDEOS ? videosRoot() : searchRoot());
+                : tab == VIDEOS ? videosRoot() : tab == YOUTUBE ? youtubeRoot() : searchRoot());
         return s.get(s.size() - 1);
     }
 
@@ -292,20 +372,21 @@ final class LibraryView extends LinearLayout {
         for (int i = 0; i < s.size(); i++) path.append(i == 0 ? "" : " › ").append(s.get(i).title);
         crumb.setText(path);
         searchBox.setVisibility(tab == SEARCH && s.size() <= 1 ? VISIBLE : GONE);
+        ytBar.setVisibility(tab == YOUTUBE && s.size() <= 1 ? VISIBLE : GONE);
         content.removeAllViews();
         sc.list = null;
         View v = sc.build();
         content.addView(v, new FrameLayout.LayoutParams(-1, -1));
         if (sc.list != null) {
             if (sc.pos >= 0) sc.list.setSelectionFromTop(sc.pos, sc.top);
-            if (tab != SEARCH || s.size() > 1) sc.list.requestFocus();
+            if ((tab != SEARCH && tab != YOUTUBE) || s.size() > 1) sc.list.requestFocus();
         }
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
-        float tabSp = w > 0 && w < dp(420) ? 13f : 15f;
+        float tabSp = w > 0 && w < dp(420) ? 12f : 14f;
         for (TextView t : tabs) t.setTextSize(TypedValue.COMPLEX_UNIT_SP, tabSp);
         if (ow != 0 && (w != ow || h != oh)) ui.post(() -> { saveScroll(); render(); });
     }
@@ -768,6 +849,344 @@ final class LibraryView extends LinearLayout {
         localNorm = null;
     }
 
+    // ---------------------------------------------------------------- youtube
+
+    private Screen youtubeRoot() {
+        return listScreen("YOUTUBE", () -> {
+            List<Row> r = new ArrayList<>();
+            if (ytQuery.isEmpty()) {
+                List<Vod.Playable> rec = host.libResume().recent("yt");
+                if (!rec.isEmpty()) {
+                    r.add(row("► Continue watching (" + rec.size() + ")", GREEN,
+                            () -> push(resumeScreen("yt"))));
+                }
+                List<String> hist = host.libPrefs().ytHistory();
+                if (!hist.isEmpty()) {
+                    r.add(heading("RECENT SEARCHES"));
+                    for (String q : hist) {
+                        Row hr = row("▸ " + q, WHITE, () -> runYouTubeSearch(q));
+                        hr.hold = () -> {
+                            host.libPrefs().removeYtHistory(q);
+                            Toast.makeText(getContext(), "Removed search: " + q, Toast.LENGTH_SHORT).show();
+                            render();
+                        };
+                        r.add(hr);
+                    }
+                    r.add(row("(long-press a search to remove it)", GREY, null));
+                }
+                if (r.isEmpty()) {
+                    r.add(row("Search YouTube above and tap GO.", YELLOW, null));
+                    r.add(row("Videos play inside the Retro TV bezel with CRT effects.", GREY, null));
+                }
+                return r;
+            }
+
+            if (ytLoading) {
+                r.add(row("SEARCHING YOUTUBE FOR \"" + ytQuery + "\"…", YELLOW, null));
+                return r;
+            }
+            if (ytError != null) {
+                r.add(row("Couldn't search YouTube – tap to retry", RED, () -> runYouTubeSearch(ytQuery)));
+                r.add(row(ytError, GREY, null));
+                return r;
+            }
+            if (ytResults.isEmpty()) {
+                r.add(row("No YouTube videos found for \"" + ytQuery + "\".", GREY, null));
+                return r;
+            }
+
+            r.add(heading("YOUTUBE  (" + ytResults.size() + (ytNextPage != null ? "+" : "") + ")"));
+            for (YouTube.Video v : ytResults) r.add(ytRow(v));
+            if (ytLoadingMore) {
+                r.add(row("LOADING MORE RESULTS…", YELLOW, null));
+            } else if (ytNextPage != null) {
+                r.add(row("▼ Load more results…", CYAN, this::loadMoreYouTube));
+            }
+            r.add(row("(tap to play · long-press for details & related videos)", GREY, null));
+            return r;
+        });
+    }
+
+    private void runYouTubeSearch(String raw) {
+        String q = raw == null ? "" : raw.trim();
+        ytReqSeq++;
+        ytLoadingMore = false;
+        ytError = null;
+        ytNextPage = null;
+        ytResults.clear();
+
+        if (q.isEmpty()) {
+            ytQuery = "";
+            ytLoading = false;
+            if (!ytSearchBox.getText().toString().isEmpty()) ytSearchBox.setText("");
+            if (getVisibility() == VISIBLE && tab == YOUTUBE) render();
+            return;
+        }
+
+        ytQuery = q;
+        ytLoading = true;
+        if (!q.equals(ytSearchBox.getText().toString().trim())) {
+            ytSearchBox.setText(q);
+            ytSearchBox.setSelection(q.length());
+        }
+        hideKeyboard();
+        host.libPrefs().addYtHistory(q);
+        // Reset stack to root if deeper
+        List<Screen> s = stacks.get(YOUTUBE);
+        while (s.size() > 1) s.remove(s.size() - 1);
+        if (!s.isEmpty()) { s.get(0).pos = -1; s.get(0).top = 0; }
+        if (getVisibility() == VISIBLE && tab == YOUTUBE) render();
+
+        final int seq = ytReqSeq;
+        ytIo.execute(() -> {
+            YouTube.SearchResult res = null;
+            String err = null;
+            try {
+                res = YouTube.search(q);
+            } catch (Exception e) {
+                err = e.getMessage() == null || e.getMessage().trim().isEmpty()
+                        ? e.getClass().getSimpleName() : e.getMessage().trim();
+            }
+            final YouTube.SearchResult out = res;
+            final String er = err;
+            ui.post(() -> {
+                if (seq != ytReqSeq) return;
+                ytLoading = false;
+                ytError = er;
+                ytResults.clear();
+                if (out != null) {
+                    ytResults.addAll(out.videos);
+                    ytNextPage = out.nextPage;
+                }
+                if (getVisibility() == VISIBLE && tab == YOUTUBE && stacks.get(YOUTUBE).size() <= 1) render();
+            });
+        });
+    }
+
+    private void loadMoreYouTube() {
+        if (ytLoading || ytLoadingMore || ytNextPage == null || ytQuery.isEmpty()) return;
+        saveScroll();
+        ytLoadingMore = true;
+        if (getVisibility() == VISIBLE && tab == YOUTUBE) render();
+        final int seq = ytReqSeq;
+        final String q = ytQuery;
+        final org.schabi.newpipe.extractor.Page page = ytNextPage;
+        ytIo.execute(() -> {
+            YouTube.SearchResult res = null;
+            String err = null;
+            try {
+                res = YouTube.searchMore(q, page);
+            } catch (Exception e) {
+                err = e.getMessage() == null || e.getMessage().trim().isEmpty()
+                        ? e.getClass().getSimpleName() : e.getMessage().trim();
+            }
+            final YouTube.SearchResult out = res;
+            final String er = err;
+            ui.post(() -> {
+                if (seq != ytReqSeq) return;
+                ytLoadingMore = false;
+                if (out != null) {
+                    ytResults.addAll(out.videos);
+                    ytNextPage = out.nextPage;
+                } else if (er != null) {
+                    Toast.makeText(getContext(), "Couldn't load more: " + er, Toast.LENGTH_SHORT).show();
+                }
+                if (getVisibility() == VISIBLE && tab == YOUTUBE && stacks.get(YOUTUBE).size() <= 1) render();
+            });
+        });
+    }
+
+    private Row ytRow(YouTube.Video v) {
+        Vod.Playable p = v.toPlayable();
+        Vod.Resume rs = host.libResume();
+        long pos = v.live ? 0 : rs.pos(p.key());
+        boolean seen = !v.live && rs.watched(p.key());
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        append(sb, seen ? "✓ " : pos > 0 ? "◔ " : "  ", seen ? GREY : GREEN);
+        String dur = v.durationLabel();
+        if (!dur.isEmpty()) {
+            append(sb, "[" + dur + "] ", v.live ? RED : CYAN);
+        }
+        append(sb, v.title, seen ? GREY : WHITE);
+        if (pos > 0) append(sb, "  " + Vod.clock(pos), GREEN);
+        if (!v.uploader.isEmpty()) append(sb, "  · " + v.uploader, GREY);
+        Row row = row(sb, WHITE, () -> {
+            hideKeyboard();
+            if (pos > 0) {
+                Toast.makeText(getContext(), "Resuming at " + Vod.clock(pos)
+                        + " – long-press for details / start over", Toast.LENGTH_SHORT).show();
+            }
+            host.libPlay(p, pos);
+        });
+        row.hold = () -> push(youtubeDetail(v));
+        return row;
+    }
+
+    private Screen youtubeDetail(YouTube.Video v) {
+        return new Screen(v.title) {
+            @Override View build() {
+                Detail d = new Detail(v.thumb);
+                // 16:9 thumbnail instead of 2:3 movie poster
+                ViewGroup.LayoutParams plp = d.poster.getLayoutParams();
+                if (plp != null) {
+                    plp.height = Math.max(dp(64), (int) (d.posterW * 9f / 16f));
+                    d.poster.setLayoutParams(plp);
+                }
+                d.title.setText(v.title);
+                List<String> metaParts = new ArrayList<>();
+                if (!v.uploader.isEmpty()) metaParts.add(v.uploader);
+                if (!v.durationLabel().isEmpty()) metaParts.add(v.durationLabel());
+                if (!v.viewsLabel().isEmpty()) metaParts.add(v.viewsLabel());
+                if (!v.dateText.isEmpty()) metaParts.add(v.dateText);
+                d.meta.setText(TextUtils.join("  ·  ", metaParts));
+                d.plot.setText("Loading video details…");
+                d.plot.setMaxLines(wide() ? 7 : 5);
+                d.plot.setEllipsize(TextUtils.TruncateAt.END);
+
+                LinearLayout buttons = new LinearLayout(getContext());
+                buttons.setOrientation(HORIZONTAL);
+                d.info.addView(buttons, d.info.indexOfChild(d.plot), spaced(-1, dp(48)));
+
+                Vod.Playable p = v.toPlayable();
+                long pos = v.live ? 0 : host.libResume().pos(p.key());
+                if (pos > 0) {
+                    buttons.addView(button("► RESUME " + Vod.clock(pos), vw -> host.libPlay(p, pos)), bl());
+                    buttons.addView(button("⟲ FROM START", vw -> host.libPlay(p, 0)), bl());
+                } else {
+                    buttons.addView(button(v.live ? "► WATCH LIVE" : "► PLAY",
+                            vw -> host.libPlay(p, 0)), bl());
+                }
+                buttons.getChildAt(0).requestFocus();
+
+                List<Row> rows = new ArrayList<>();
+                RowAdapter ad = new RowAdapter(rows);
+                ListView l = d.makeList(ad);
+                list = l;
+
+                Runnable apply = () -> {
+                    YouTube.Resolved res = ytDetailCache.get(v.id);
+                    if (res == null) return;
+                    if (!res.thumb.isEmpty()) Img.load(d.poster, res.thumb, d.posterW);
+                    List<String> mp = new ArrayList<>();
+                    if (!res.uploader.isEmpty()) mp.add(res.uploader);
+                    if (res.live) mp.add("LIVE");
+                    else if (res.durationSec > 0) mp.add(Vod.clock(res.durationSec * 1000L));
+                    String vw = YouTube.formatViews(res.views);
+                    if (!vw.isEmpty()) mp.add(vw);
+                    if (!res.uploadDate.isEmpty()) mp.add(res.uploadDate);
+                    if (!res.quality.isEmpty()) mp.add(res.quality);
+                    d.meta.setText(TextUtils.join("  ·  ", mp));
+                    d.plot.setText(res.description.isEmpty() ? "(No description)" : res.description);
+                    rows.clear();
+                    if (!res.related.isEmpty()) {
+                        rows.add(heading("RELATED VIDEOS  (" + res.related.size() + ")"));
+                        for (YouTube.Video rv : res.related) rows.add(ytRow(rv));
+                    }
+                    ad.notifyDataSetChanged();
+                };
+
+                if (ytDetailCache.containsKey(v.id)) {
+                    apply.run();
+                } else {
+                    ytIo.execute(() -> {
+                        YouTube.Resolved res = null;
+                        String err = null;
+                        try {
+                            res = YouTube.resolve(v.url);
+                        } catch (Exception e) {
+                            err = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                        }
+                        final YouTube.Resolved out = res;
+                        final String er = err;
+                        ui.post(() -> {
+                            if (out != null) {
+                                ytDetailCache.put(v.id, out);
+                                if (getVisibility() == VISIBLE) apply.run();
+                            } else if (getVisibility() == VISIBLE) {
+                                d.plot.setText(er == null ? "Couldn't load details" : "Couldn't load details: " + er);
+                            }
+                        });
+                    });
+                }
+                return d.root;
+            }
+        };
+    }
+
+    private void triggerUniYouTubeSearch(String raw, boolean force) {
+        String q = raw == null ? "" : raw.trim();
+        if (q.length() < 2) {
+            uniYtSeq++;
+            uniYtQuery = "";
+            uniYtResults = null;
+            uniYtLoading = false;
+            uniYtError = null;
+            return;
+        }
+        if (!force && q.equalsIgnoreCase(uniYtQuery) && (uniYtLoading || uniYtResults != null)) return;
+        uniYtSeq++;
+        final int seq = uniYtSeq;
+        uniYtQuery = q;
+        uniYtResults = null;
+        uniYtError = null;
+        uniYtLoading = true;
+        if (getVisibility() == VISIBLE && tab == SEARCH && stacks.get(SEARCH).size() <= 1) render();
+        ytIo.execute(() -> {
+            YouTube.SearchResult res = null;
+            String err = null;
+            try {
+                res = YouTube.search(q);
+            } catch (Exception e) {
+                err = e.getMessage() == null || e.getMessage().trim().isEmpty()
+                        ? e.getClass().getSimpleName() : e.getMessage().trim();
+            }
+            final YouTube.SearchResult out = res;
+            final String er = err;
+            ui.post(() -> {
+                if (seq != uniYtSeq) return;
+                uniYtLoading = false;
+                uniYtError = er;
+                uniYtResults = out != null ? out.videos : null;
+                if (getVisibility() == VISIBLE && tab == SEARCH && stacks.get(SEARCH).size() <= 1) render();
+            });
+        });
+    }
+
+    private void searchYouTubeSection(List<Row> r, String q) {
+        if (q.length() < 2) {
+            r.add(heading("YOUTUBE"));
+            r.add(row("  type at least 2 characters to search YouTube", GREY, null));
+            return;
+        }
+        if (!q.equalsIgnoreCase(uniYtQuery) || uniYtLoading) {
+            if (!q.equalsIgnoreCase(uniYtQuery) && !uniYtLoading) {
+                ui.removeCallbacks(uniYtJob);
+                ui.postDelayed(uniYtJob, 700);
+            }
+            r.add(heading("YOUTUBE"));
+            r.add(row("  searching YouTube…", YELLOW, null));
+            return;
+        }
+        if (uniYtError != null) {
+            r.add(heading("YOUTUBE"));
+            r.add(row("  YouTube search failed – tap to retry", RED, () -> triggerUniYouTubeSearch(q, true)));
+            r.add(row("  " + uniYtError, GREY, null));
+            return;
+        }
+        List<YouTube.Video> hits = uniYtResults == null ? java.util.Collections.emptyList() : uniYtResults;
+        int shown = Math.min(hits.size(), 15);
+        r.add(heading("YOUTUBE  (" + hits.size() + (hits.size() > shown ? ", first " + shown : "") + ")"));
+        if (hits.isEmpty()) {
+            r.add(row("  none", GREY, null));
+            return;
+        }
+        for (int i = 0; i < shown; i++) r.add(ytRow(hits.get(i)));
+        r.add(row("▸ Open \"" + q + "\" in YouTube tab…", CYAN, () -> {
+            selectTab(YOUTUBE);
+            runYouTubeSearch(q);
+        }));
+    }
+
     // ---------------------------------------------------------------- search
 
     private List<Xtream.Channel> normFor;
@@ -783,15 +1202,17 @@ final class LibraryView extends LinearLayout {
             ensureLocalIndex();
             List<Row> r = new ArrayList<>();
             String q = searchBox.getText().toString();
+            String qt = q.trim();
             String[] w = Vod.words(q);
-            if (w.length == 0) {
-                r.add(row(hasIptv ? "Search TV channels, films, shows and videos." : "Search your local videos.", GREY, null));
-                r.add(row("Type part of a name to filter.", GREY, null));
+            if (qt.isEmpty()) {
+                r.add(row(hasIptv ? "Search TV channels, films, shows, videos and YouTube."
+                        : "Search your local videos and YouTube.", GREY, null));
+                r.add(row("Type part of a name to search.", GREY, null));
                 return r;
             }
-            String first = " " + w[0];
+            String first = w.length > 0 ? " " + w[0] : "";
 
-            if (hasIptv) {
+            if (hasIptv && w.length > 0) {
                 List<Xtream.Channel> ch = host.libChannels();
                 if (ch != normFor) {
                     normFor = ch;
@@ -818,7 +1239,8 @@ final class LibraryView extends LinearLayout {
                 searchLib(r, w, first, false);
                 searchLib(r, w, first, true);
             }
-            searchLocal(r, w);
+            if (w.length > 0) searchLocal(r, w);
+            searchYouTubeSection(r, qt);
             return r;
         });
     }
@@ -1323,6 +1745,7 @@ final class LibraryView extends LinearLayout {
         InputMethodManager im = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (im != null) im.hideSoftInputFromWindow(getWindowToken(), 0);
         searchBox.clearFocus();
+        ytSearchBox.clearFocus();
     }
 
     private int dp(int v) {

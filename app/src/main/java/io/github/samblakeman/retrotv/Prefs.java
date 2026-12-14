@@ -82,4 +82,42 @@ final class Prefs {
         s.remove(uri);
         sp.edit().putStringSet("trees", s).apply();
     }
+
+    /** Recent YouTube search queries, most recent first. */
+    java.util.List<String> ytHistory() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String raw = sp.getString("ytHistory", "");
+        if (raw.isEmpty()) return out;
+        try {
+            org.json.JSONArray a = new org.json.JSONArray(raw);
+            for (int i = 0; i < a.length(); i++) {
+                String q = a.optString(i).trim();
+                if (!q.isEmpty()) out.add(q);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    void addYtHistory(String query) {
+        String q = query == null ? "" : query.trim();
+        if (q.isEmpty()) return;
+        java.util.List<String> list = ytHistory();
+        list.removeIf(s -> s.equalsIgnoreCase(q));
+        list.add(0, q);
+        if (list.size() > 15) list = list.subList(0, 15);
+        saveYtHistory(list);
+    }
+
+    void removeYtHistory(String query) {
+        java.util.List<String> list = ytHistory();
+        list.removeIf(s -> s.equalsIgnoreCase(query));
+        saveYtHistory(list);
+    }
+
+    private void saveYtHistory(java.util.List<String> list) {
+        org.json.JSONArray a = new org.json.JSONArray();
+        for (String s : list) a.put(s);
+        sp.edit().putString("ytHistory", a.toString()).apply();
+    }
 }

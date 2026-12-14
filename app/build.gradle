@@ -37,16 +37,21 @@ android {
         }
     }
     compileOptions {
+        coreLibraryDesugaringEnabled true
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
 }
 
 dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
     implementation 'androidx.media3:media3-exoplayer:1.6.1'
     implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.6.1'
     // Software audio decoders (MP2, AC-3, E-AC-3, DTS...) for broadcast channels devices can't decode in hardware
     implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2'
     // Fallback engine for legacy local video containers & codecs (XviD/DivX AVI, MPEG-2, WMV, etc.)
     implementation 'org.videolan.android:libvlc-all:3.6.5'
+    // YouTube search and stream extraction (GPL-3.0)
+    implementation 'com.github.teamnewpipe:NewPipeExtractor:v0.27.1'
 }
