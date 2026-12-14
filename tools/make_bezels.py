@@ -618,11 +618,12 @@ def tv_geom(layout, st):
         hx = (W - hw) / 2
         hy = m + g['ft']
         cab = (hx - g['fs'] - g['lp'], m, hx + hw + g['fs'] + g['rp'], H - m)
+        body = (max(0, cab[0] - m), 0, min(W, cab[2] + m), H)
         return dict(cab=cab, hole=(hx, hy, hx + hw, hy + hh),
                     left=(cab[0], m, hx - g['fs'], H - m),
                     right=(hx + hw + g['fs'], m, cab[2], H - m),
                     bottom=(hx - g['fs'], hy + hh, hx + hw + g['fs'], H - m),
-                    body=(0, 0, W, H))
+                    body=body)
     else:
         W, H = SQUARE
         m = 34

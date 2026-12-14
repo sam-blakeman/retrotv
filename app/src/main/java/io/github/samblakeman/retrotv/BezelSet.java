@@ -17,10 +17,11 @@ import java.util.Map;
  * square art (foldable inner screen / tablet) and optional tall art (portrait pocket TV).
  */
 final class BezelSet {
-    /** Aspect ratio threshold above which wide landscape bezel art is used. */
-    static final float SWITCH_AR = 1.6f;
-    /** Outputs narrower than this (portrait phone screens) use the tall pocket-TV art. */
-    static final float TALL_AR = 0.7f;
+    /**
+     * Outputs narrower than this (portrait phone screens, ~16:9 to 21:9) use the tall pocket-TV
+     * art; portrait tablets (16:10 = 0.625, 3:2 = 0.667, 4:3 = 0.75) use the full-width layout.
+     */
+    static final float TALL_AR = 0.58f;
 
     static final class Layout {
         final String file;
@@ -52,6 +53,12 @@ final class BezelSet {
 
         /** Screen rectangle of the picture hole for an output of w x h (mirrors the shader). */
         RectF hole(float w, float h) { return toScreen(hole, w, h); }
+
+        /** Area (px²) of the picture hole for an output of w x h, allocation-free for GL frames. */
+        float holeArea(float w, float h) {
+            float s = Math.min(w / (body[2] * ar), h / body[3]);
+            return (hole[2] * ar * s) * (hole[3] * s);
+        }
 
         /** Screen rectangle of a control, or null if this art doesn't have it. */
         RectF control(String name, float w, float h) {
@@ -88,10 +95,9 @@ final class BezelSet {
     }
 
     Layout layoutFor(float w, float h) {
-        float r = w / h;
-        if (r >= SWITCH_AR) return wide;
+        float r = w / Math.max(h, 1f);
         if (tall != null && r < TALL_AR) return tall;
-        return square;
+        return wide.holeArea(w, h) >= square.holeArea(w, h) ? wide : square;
     }
 
     float scan(Layout l) { return Float.isNaN(l.scan) ? scan : l.scan; }
