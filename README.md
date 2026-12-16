@@ -31,6 +31,7 @@ A lightweight, retro-styled Android video and IPTV player wrapped in **procedura
 ### Adaptive TV Bezels & Tactile Controls
 - **Classic CRT (`tvcrt`)** — wood-grain 4:3 television in landscape/square, and the **PORTAVISION PV-8** charcoal pocket CRT in portrait with **working side tuning & volume thumbwheels** (drag to step with haptic ticks, or tap upper/lower halves).
 - **Widescreen TV (`tvwide`)** — dark flat-tube 16:9 TV in landscape/square, and a **90s silver pocket LCD** in portrait with **working `CH ▲/▼`, `VOL +/-`, `TV/AV`, `MENU`, `POWER` standby buttons**, and side volume wheel.
+- **Cinema 21:9 (`tvcine`)** — 2000s flagship ultra-wide flatscreen (`2.39:1` scope hole spanning ~96–97% of screen width with a brushed-gunmetal bottom soundbar), auto-selected for scope films (`≥ 2.05:1`) with smart **zoom-fill** when manually selected on `16:9` movies that have baked-in black bars.
 - **Real-time OpenGL ES 2 CRT shader** — curvature, phosphor scanlines, vignette, aspect-ratio letterboxing, and animated TV static while tuning or buffering.
 - All bezel artwork is drawn 100% procedurally by [`tools/make_bezels.py`](tools/make_bezels.py).
 
@@ -68,7 +69,7 @@ A lightweight, retro-styled Android video and IPTV player wrapped in **procedura
 | Volume | Hardware buttons | Volume wheel / `VOL +-` | — |
 | TV Guide (EPG) | Swipe left / right | — | `Select` / `Guide` |
 | RETROTEXT Teletext | `TXT` in menu | `TV/AV` button | `Start` / `T` |
-| Switch CRT / Widescreen bezel | Long-press screen | Long-press screen | `X` |
+| Switch CRT / Wide / Cinema bezel | Long-press screen | Long-press screen | `X` |
 | Channel info / codec OSD | Double-tap (live TV) | — | `Y` / `Info` |
 | Standby (screen off) | — | `POWER` button | — |
 | Video seek ±10 s / ±1 min | Double-tap sides / swipe | Tuning wheel (±10 s) | `D-pad ←→` / `L1` `R1` |
@@ -77,7 +78,7 @@ A lightweight, retro-styled Android video and IPTV player wrapped in **procedura
 
 ## Download & Install
 
-1. Download the latest signed `.apk` from the [**Releases**](https://github.com/sam-blakeman/retrotv/releases) page.
+1. Download the latest signed `.apk` from the [**Releases**](https://github.com/sam-blakeman/retrotv/releases) page — pick **`arm64-v8a`** for most modern Android phones, tablets, and foldables (or `armeabi-v7a` for older 32-bit devices, or `universal` if unsure).
 2. Open it on your Android phone (Android 8.0 / API 26 or newer) and allow installing from your browser/file manager if prompted.
 3. On first launch, tap **Skip — Local & Teletext** to jump straight in, or enter your Xtream Codes IPTV credentials.
 

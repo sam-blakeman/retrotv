@@ -14,6 +14,14 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 SS = 2                              # supersampling factor
 FONTDIR = r"C:\Windows\Fonts"
+MAC_FONTS = {
+    'arial.ttf': '/System/Library/Fonts/Supplemental/Arial.ttf',
+    'arialbd.ttf': '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+    'arialbi.ttf': '/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf',
+    'ariali.ttf': '/System/Library/Fonts/Supplemental/Arial Italic.ttf',
+    'georgiab.ttf': '/System/Library/Fonts/Supplemental/Georgia Bold.ttf',
+    'georgia.ttf': '/System/Library/Fonts/Supplemental/Georgia.ttf',
+}
 WIDE = (2420, 1080)
 SQUARE = (2352, 2352)
 SQ_BODY = (0, 90, 2352, 2262)        # x0,y0,x1,y1 of the body inside the square canvas
@@ -24,7 +32,12 @@ def S(v):
 
 
 def font(name, size):
-    return ImageFont.truetype(os.path.join(FONTDIR, name), max(1, S(size)))
+    p = os.path.join(FONTDIR, name)
+    if not os.path.exists(p):
+        p = MAC_FONTS.get(name.lower(), p)
+    if not os.path.exists(p):
+        p = '/System/Library/Fonts/Helvetica.ttc'
+    return ImageFont.truetype(p, max(1, S(size)))
 
 
 # --------------------------------------------------------------------------- textures
@@ -352,6 +365,9 @@ def room(p, style, focus_box):
         elif style == '90s':
             n = noise_field(w, h, S(6), S(6), 3)
             a = mix((22, 26, 36), (34, 40, 54), n)
+        elif style == 'cinema':
+            n = noise_field(w, h, S(8), S(8), 5)
+            a = mix((10, 13, 20), (20, 25, 36), n)
         else:  # desk
             n = noise_field(w, h, S(3), S(3), 9)
             a = mix((20, 20, 23), (30, 30, 34), n)
@@ -604,30 +620,47 @@ TV_STYLES = {
         w=dict(ft=50, fb=86, fs=34, lp=150, rp=150),
         s=dict(fs=70, ft=70, base=440),
         curve=0.015, scan=0.2, vignette=0.25),
+    # 2000s flagship Cinema 21:9 flatscreen (Philips Cinema 21:9 / Pioneer Kuro vibe)
+    'tvcine': dict(
+        room='cinema', era='cinema_2000s', bg=(5, 6, 9), aspect=2.39, badge='CINEMA 21:9',
+        cabinet=vgrad((32, 34, 38), (9, 10, 12), gamma=0.72, grain=0.8, seed=21),
+        front=None,
+        surround=('gloss', 9, (4, 5, 6)), recess=5, hole_r=0.012,
+        w=dict(m=12, ft=20, fb=62, fs=22, lp=0, rp=0),
+        s=dict(m=12, fs=20, ft=34, base=200),
+        curve=0.0, scan=0.0, vignette=0.14),
 }
 
 
 def tv_geom(layout, st):
-    asp = st.get('aspect', 4 / 3)          # tube aspect (4:3 CRT, 16:9 widescreen)
+    asp = st.get('aspect', 4 / 3)          # tube aspect (4:3 CRT, 16:9 widescreen, 2.39:1 cinema)
     if layout == 'wide':
         W, H = WIDE
-        m = 22
         g = st['w']
-        hh = H - 2 * m - g['ft'] - g['fb']
-        hw = hh * asp
+        m = g.get('m', 22)
+        max_hh = H - 2 * m - g['ft'] - g['fb']
+        max_hw = W - 2 * m - 2 * g['fs'] - g['lp'] - g['rp']
+        if max_hh * asp <= max_hw:
+            hh = max_hh
+            hw = hh * asp
+        else:
+            hw = max_hw
+            hh = hw / asp
         hx = (W - hw) / 2
-        hy = m + g['ft']
-        cab = (hx - g['fs'] - g['lp'], m, hx + hw + g['fs'] + g['rp'], H - m)
-        body = (max(0, cab[0] - m), 0, min(W, cab[2] + m), H)
+        cab_h = hh + g['ft'] + g['fb']
+        cab_y0 = (H - cab_h) / 2
+        hy = cab_y0 + g['ft']
+        cab = (hx - g['fs'] - g['lp'], cab_y0, hx + hw + g['fs'] + g['rp'], cab_y0 + cab_h)
+        body = (max(0, cab[0] - m), max(0, cab[1] - m), min(W, cab[2] + m), min(H, cab[3] + m))
         return dict(cab=cab, hole=(hx, hy, hx + hw, hy + hh),
-                    left=(cab[0], m, hx - g['fs'], H - m),
-                    right=(hx + hw + g['fs'], m, cab[2], H - m),
-                    bottom=(hx - g['fs'], hy + hh, hx + hw + g['fs'], H - m),
+                    left=(cab[0], cab[1], hx - g['fs'], cab[3]),
+                    right=(hx + hw + g['fs'], cab[1], cab[2], cab[3]),
+                    bottom=(hx - g['fs'], hy + hh, hx + hw + g['fs'], cab[3]),
                     body=body)
     else:
         W, H = SQUARE
-        m = 34
         g = st['s']
+        m = g.get('m', 34)
         cab = (m, SQ_BODY[1] + m, W - m, SQ_BODY[3] - m)
         hw = (cab[2] - cab[0]) - 2 * g['fs']
         hh = hw / asp
@@ -648,13 +681,20 @@ def draw_tv(sysname, layout):
     p = Painter(size, st['bg'])
     cab, hole = g['cab'], g['hole']
     room(p, st['room'], cab)
-    # TV glow on the wall
-    p.shadow(p.rr(cab, 40), 0, 0, 90, 0.35, (110, 130, 190))
-    # floor shadow + cabinet
-    p.shadow(p.rr(cab, 26), 0, 18, 28, 0.8)
-    pm = p.rr(cab, 26)
-    p.fill(pm, st['cabinet'])
-    p.bevel(pm, 6, 0.28, 0.5)
+    # TV glow on the wall (subtle Ambilight-style halo for cinema_2000s)
+    if st['era'] == 'cinema_2000s':
+        p.shadow(p.rr(cab, 28), 0, 0, 70, 0.32, (85, 130, 210))
+        p.shadow(p.rr(cab, 18), 0, 14, 24, 0.85)
+        pm = p.rr(cab, 16)
+        p.fill(pm, st['cabinet'])
+        p.bevel(pm, 4, 0.34, 0.55)
+    else:
+        p.shadow(p.rr(cab, 40), 0, 0, 90, 0.35, (110, 130, 190))
+        # floor shadow + cabinet
+        p.shadow(p.rr(cab, 26), 0, 18, 28, 0.8)
+        pm = p.rr(cab, 26)
+        p.fill(pm, st['cabinet'])
+        p.bevel(pm, 6, 0.28, 0.5)
     era = st['era']
     hx0, hy0, hx1, hy1 = hole
     hh = hy1 - hy0
@@ -751,6 +791,31 @@ def draw_tv(sysname, layout):
                 push_button(p, (bx - 22, by - 12, bx + 22, by + 12), (60, 60, 64) if md else (92, 92, 98), r=10)
             p.text((hx0 + hx1) / 2 - 80, by, 'HI-FI STEREO' if md else 'SURROUND STEREO',
                    'arialbi.ttf', 24, (150, 150, 156) if md else (190, 190, 196), spacing=4)
+        elif era == 'cinema_2000s':
+            # Ultra-slim gloss cinema frame + brushed gunmetal bottom accent bar (no side speakers!)
+            bar_y0 = hy1 + 16
+            bar_y1 = cab[3] - 6
+            bar_box = (cab[0] + 16, bar_y0, cab[2] - 16, bar_y1)
+            bp = p.rr(bar_box, 8)
+            p.fill(bp, brushed((56, 60, 68), seed=24, sheen=0.22))
+            p.bevel(bp, 2, 0.45, 0.5)
+            p.fill(p.rr((bar_box[0] + 4, bar_y0, bar_box[2] - 4, bar_y0 + 2.5), 1), (138, 146, 160))
+            by = (bar_y0 + bar_y1) / 2
+            mx = (hx0 + hx1) / 2
+            g_left = (bar_box[0] + 210, bar_y0 + 9, mx - 135, bar_y1 - 9)
+            g_right = (mx + 135, bar_y0 + 9, bar_box[2] - 210, bar_y1 - 9)
+            for gbox in (g_left, g_right):
+                grille(p, gbox, mesh((10, 11, 14), (44, 48, 56), pitch=3.6), r=6)
+            plate = (mx - 106, by - 14, mx + 106, by + 14)
+            pp = p.rr(plate, 6)
+            p.fill(pp, vgrad((24, 26, 30), (8, 9, 12)))
+            p.bevel(pp, 2, 0.35, 0.5, inset=True)
+            p.text(mx, by, st.get('badge') or 'CINEMA 21:9', 'arialbd.ttf', 14, (206, 212, 224), spacing=3)
+            p.text(bar_box[0] + 28, by, '2.39:1  SCOPE', 'arialbd.ttf', 12, (138, 144, 158), spacing=2, align='l')
+            for i in range(4):
+                dx = bar_box[2] - 138 + i * 24
+                p.fill(p.ell(dx, by, 2.8), (110, 116, 128))
+            led(p, bar_box[2] - 28, by, 5.5, (90, 190, 255))
         else:  # late 90s
             black = era == 'late90s_black'
             for side in (L, R):
@@ -830,6 +895,29 @@ def draw_tv(sysname, layout):
                 push_button(p, (x - 30, cy - 66, x + 30, cy - 34), (60, 60, 64) if md else (92, 92, 98), r=12)
             p.text(mx, cy + 50, 'HI-FI STEREO' if md else 'SURROUND STEREO', 'arialbi.ttf', 38,
                    (150, 150, 156) if md else (190, 190, 196), spacing=6)
+        elif era == 'cinema_2000s':
+            # 2000s flagship Cinema 21:9 brushed-gunmetal soundbar chin (tablets, foldables & portrait)
+            sb_y0 = hy1 + 22
+            sb_y1 = cab[3] - 16
+            sb_box = (cab[0] + 20, sb_y0, cab[2] - 20, sb_y1)
+            sbp = p.rr(sb_box, 14)
+            p.fill(sbp, brushed((54, 58, 66), seed=25, sheen=0.2))
+            p.bevel(sbp, 3, 0.45, 0.55)
+            p.fill(p.rr((sb_box[0] + 8, sb_y0, sb_box[2] - 8, sb_y0 + 4), 2),
+                   brushed((172, 178, 190), seed=26, sheen=0.28))
+            mx = (bx0 + bx1) / 2
+            scy = (sb_y0 + sb_y1) / 2 + 2
+            wspk = (sb_box[2] - sb_box[0]) * 0.355
+            for gx in (sb_box[0] + 26, sb_box[2] - 26 - wspk):
+                gbox = (gx, sb_y0 + 22, gx + wspk, sb_y1 - 22)
+                grille(p, gbox, mesh((10, 11, 14), (48, 52, 60), pitch=4.0), r=14)
+            island = (mx - 196, sb_y0 + 20, mx + 196, sb_y1 - 20)
+            ip = p.rr(island, 12)
+            p.fill(ip, vgrad((24, 26, 30), (8, 9, 12)))
+            p.bevel(ip, 2, 0.35, 0.5, inset=True)
+            p.text(mx, scy - 26, st.get('badge') or 'CINEMA 21:9', 'arialbd.ttf', 24, (214, 220, 232), spacing=5)
+            led(p, mx, scy + 10, 7.5, (90, 190, 255))
+            p.text(mx, scy + 38, 'ANAMORPHIC  ·  SURROUND', 'arialbd.ttf', 13, (124, 132, 146), spacing=3)
         else:
             black = era == 'late90s_black'
             wspk = (bx1 - bx0) * 0.32
@@ -1422,6 +1510,7 @@ SYSTEM_FX = {
     # video sets: letterbox the video inside the tube (keep_ar), lighter CRT effects
     'tvcrt': dict(scan=0.3, curve=0.03, vignette=0.35, lcd=0.0, lines=288, keep_ar=1.0),
     'tvwide': dict(scan=0.15, curve=0.012, vignette=0.25, lcd=0.0, lines=360, keep_ar=1.0),
+    'tvcine': dict(scan=0.0, curve=0.0, vignette=0.14, lcd=0.0, lines=480, keep_ar=1.0),
 }
 
 
@@ -1441,7 +1530,7 @@ def main(outdir, only=None):
                 p, g = draw_tv(sysname, layout)
             else:
                 p, g = draw_handheld(sysname, layout)
-            img = p.finish()
+            img = p.finish(edge_fade=6 if sysname == 'tvcine' else 14)
             fn = f'{sysname}_{layout}.png'
             img.save(os.path.join(outdir, fn), optimize=True)
             size = WIDE if layout == 'wide' else SQUARE

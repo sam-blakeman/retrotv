@@ -51,7 +51,7 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
             "uniform mat4 uSTM;\n" +
             "uniform vec2 uOut, uTexSz;\n" +
             "uniform vec4 uHole, uBody;\n" +
-            "uniform float uAR, uSrcAR, uHasVideo, uScan, uLines, uCurve, uVig, uBright, uNoise, uTime;\n" +
+            "uniform float uAR, uSrcAR, uHasVideo, uFill, uScan, uLines, uCurve, uVig, uBright, uNoise, uTime;\n" +
             "float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\n" +
             "void main() {\n" +
             "  vec2 px = vUV * uOut;\n" +
@@ -73,7 +73,9 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
             "    if (g.x >= 0.0 && g.x <= 1.0 && g.y >= 0.0 && g.y <= 1.0) {\n" +
             "      vec2 gv = g;\n" +
             "      float r = uSrcAR / (hs.x / hs.y);\n" +
-            "      if (r > 1.0) gv.y = (g.y - 0.5) * r + 0.5; else gv.x = (g.x - 0.5) / r + 0.5;\n" +
+            "      if (uFill > 0.5 && r < 1.0) gv.y = (g.y - 0.5) * r + 0.5;\n" +
+            "      else if (r > 1.0) gv.y = (g.y - 0.5) * r + 0.5;\n" +
+            "      else gv.x = (g.x - 0.5) / r + 0.5;\n" +
             "      if (uHasVideo > 0.5 && gv.x >= 0.0 && gv.x <= 1.0 && gv.y >= 0.0 && gv.y <= 1.0)\n" +
             "        col = texture2D(uVideo, (uSTM * vec4(gv.x, 1.0 - gv.y, 0.0, 1.0)).xy).rgb;\n" +
             // teletext page (4:3, fitted inside the tube), opaque unless MIX
@@ -126,7 +128,7 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     private volatile BezelSet want;
     private volatile boolean frameAvail, vlcFrameAvail, useVlcSurface;
     private volatile float srcAR = 16f / 9f;
-    private volatile boolean hasVideo;
+    private volatile boolean hasVideo, fillHole;
     private volatile float noiseTarget = 1f;
     private float noise = 1f;
 
@@ -146,6 +148,7 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
     void setBezelSet(BezelSet s) { want = s; view.requestRender(); }
     void setSourceAspect(float ar) { if (ar > 0.1f && ar < 10f) srcAR = ar; view.requestRender(); }
     void setHasVideo(boolean b) { hasVideo = b; view.requestRender(); }
+    void setFillHole(boolean f) { fillHole = f; view.requestRender(); }
     void setStatic(float amount) { noiseTarget = amount; view.requestRender(); }
     void setUseVlcSurface(boolean use) { useVlcSurface = use; view.requestRender(); }
     void setVlcBufferSize(int w, int h) {
@@ -271,6 +274,7 @@ final class BezelRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
         GLES20.glUniform1f(loc("uAR"), L.ar);
         GLES20.glUniform1f(loc("uSrcAR"), srcAR);
         GLES20.glUniform1f(loc("uHasVideo"), hasVideo ? 1f : 0f);
+        GLES20.glUniform1f(loc("uFill"), fillHole ? 1f : 0f);
         GLES20.glUniform1f(loc("uScan"), set.scan(L));
         GLES20.glUniform1f(loc("uLines"), set.lines);
         GLES20.glUniform1f(loc("uCurve"), set.curve(L));

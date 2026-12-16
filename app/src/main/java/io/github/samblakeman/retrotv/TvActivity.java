@@ -74,7 +74,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             "▸  My Videos (local files)",
             "▸  RETROTEXT (News · Weather)",
             "▸  IPTV Login & Settings",
-            "▸  Switch TV Bezel (CRT / Widescreen)",
+            "▸  Switch TV Bezel (CRT / Wide / Cinema)",
     };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -731,13 +731,41 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
         immersive();
     }
 
+    private static final String[] BEZEL_ORDER = {"tvcrt", "tvwide", "tvcine"};
+    private float lastVideoAr = 16f / 9f;
+
+    private static String autoBezelFor(float ar) {
+        if (ar < 1.55f) return "tvcrt";
+        if (ar >= 2.05f) return "tvcine";
+        return "tvwide";
+    }
+
+    private boolean shouldCinemaFill() {
+        return set != null && set.isCinema() && lastVideoAr >= 1.55f && lastVideoAr < 2.15f;
+    }
+
+    private void updateCinemaFill() {
+        if (renderer != null) renderer.setFillHole(shouldCinemaFill());
+    }
+
     private void toggleBezel() {
-        set = set.name.equals("tvwide") ? sets.get("tvcrt") : sets.get("tvwide");
+        int idx = 0;
+        for (int i = 0; i < BEZEL_ORDER.length; i++) {
+            if (BEZEL_ORDER[i].equals(set.name)) { idx = i; break; }
+        }
+        BezelSet next = null;
+        for (int step = 1; step <= BEZEL_ORDER.length; step++) {
+            BezelSet cand = sets.get(BEZEL_ORDER[(idx + step) % BEZEL_ORDER.length]);
+            if (cand != null) { next = cand; break; }
+        }
+        if (next == null) return;
+        set = next;
         prefs.bezelSet(set.name);
         bezelAuto = false;
         renderer.setBezelSet(set);
+        updateCinemaFill();
         layoutHole();
-        Toast.makeText(this, set.name.equals("tvcrt") ? "Classic CRT" : "Widescreen TV", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, set.label() + (shouldCinemaFill() ? " (zoom fill)" : ""), Toast.LENGTH_SHORT).show();
     }
 
     // ---------------------------------------------------------------- channels
@@ -1050,11 +1078,11 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
             @Override public void onVideoSizeChanged(VideoSize v) {
                 if (v.width > 0 && v.height > 0) {
                     float ar = v.width * v.pixelWidthHeightRatio / v.height;
+                    lastVideoAr = ar;
                     renderer.setSourceAspect(ar);
-                    // local & YouTube videos: 4:3 material gets the classic CRT, widescreen gets the wide TV
-                    if (vod != null && (vod.isLocal() || vod.isYouTube()) && bezelAuto) {
-                        useBezel(ar < 1.55f ? "tvcrt" : "tvwide");
-                    }
+                    // VOD (local, YouTube, films/shows): 4:3 -> CRT, 16:9 -> Widescreen, >=2.05 -> Cinema 21:9
+                    if (vod != null && bezelAuto) useBezel(autoBezelFor(ar));
+                    updateCinemaFill();
                 }
             }
 
@@ -1792,9 +1820,13 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     /** Switches the bezel for this video only (your saved choice comes back afterwards). */
     private void useBezel(String name) {
         BezelSet b = sets.get(name);
-        if (b == null || b == set) return;
+        if (b == null || b == set) {
+            updateCinemaFill();
+            return;
+        }
         set = b;
         renderer.setBezelSet(set);
+        updateCinemaFill();
         layoutHole();
     }
 
@@ -1808,8 +1840,10 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private void playVod(Vod.Playable p, long startMs, boolean again) {
         if (player == null || (xt == null && !p.isLocal() && !p.isYouTube())) return;
         if (ttView.isOpen()) ttView.close();
-        if (vod != null && vod != p) saveVodPos();
-        if (vod != null && (vod.isLocal() || vod.isYouTube()) && !(p.isLocal() || p.isYouTube())) restoreBezel();
+        if (vod != null && vod != p) {
+            saveVodPos();
+            bezelAuto = true;
+        }
         boolean wasLive = liveOn;
         liveOn = false;
         vod = p;
@@ -1972,12 +2006,14 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
 
     @Override
     public void onVlcVideoSize(int width, int height, float ar) {
+        lastVideoAr = ar;
         renderer.setVlcBufferSize(width, height);
         renderer.setSourceAspect(ar);
         renderer.setHasVideo(true);
         renderer.setStatic(0f);
         vodFailed = false;
-        if (vod != null && vod.isLocal() && bezelAuto) useBezel(ar < 1.55f ? "tvcrt" : "tvwide");
+        if (vod != null && bezelAuto) useBezel(autoBezelFor(ar));
+        updateCinemaFill();
         diag("vlc video " + width + "x" + height + " ar=" + String.format(java.util.Locale.ROOT, "%.2f", ar));
     }
 
@@ -2037,7 +2073,7 @@ public class TvActivity extends Activity implements BezelRenderer.Host, GuideVie
     private void endVod() {
         ytGen++;
         saveVodPos();
-        if (vod != null && (vod.isLocal() || vod.isYouTube())) restoreBezel();
+        if (vod != null) restoreBezel();
         vod = null;
         vodFailed = false;
         ui.removeCallbacks(tick);

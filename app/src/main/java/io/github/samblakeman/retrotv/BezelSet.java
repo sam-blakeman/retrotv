@@ -108,6 +108,14 @@ final class BezelSet {
         return 1f + 0.5f * scan(l) * 0.3f;
     }
 
+    boolean isCinema() { return "tvcine".equals(name); }
+
+    String label() {
+        if ("tvcrt".equals(name)) return "Classic CRT";
+        if ("tvcine".equals(name)) return "Cinema 21:9";
+        return "Widescreen TV";
+    }
+
     static Map<String, BezelSet> loadAll(Context c) {
         Map<String, BezelSet> m = new LinkedHashMap<>();
         try (InputStream in = c.getAssets().open("bezels/params.json")) {
@@ -116,7 +124,9 @@ final class BezelSet {
             int n;
             while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
             JSONObject o = new JSONObject(bo.toString(StandardCharsets.UTF_8.name()));
-            for (String k : new String[]{"tvwide", "tvcrt"}) m.put(k, new BezelSet(k, o.getJSONObject(k)));
+            for (String k : new String[]{"tvcrt", "tvwide", "tvcine"}) {
+                if (o.has(k)) m.put(k, new BezelSet(k, o.getJSONObject(k)));
+            }
         } catch (Exception e) {
             throw new RuntimeException("Bad bezel params", e);
         }
